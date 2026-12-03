@@ -2,6 +2,24 @@
 
 이 폴더만으로 MediChain 웹앱 4종과 원장 데이터베이스를 PC에서 실행합니다. 추가 패키지 설치는 필요 없고 Node.js만 있으면 됩니다.
 
+## 스크린샷
+
+**운영 콘솔** — 실시간 운송 경로, 온도 이탈 경보, 원장 실시간 피드
+
+![운영 콘솔](docs/screenshots/console.png)
+
+**규제기관 콘솔** — 전 구간 원장 무결성 검증과 운송별 원본·KPIS 대조
+
+![규제기관 콘솔](docs/screenshots/regulator.png)
+
+| 수령처 앱 | 기사용 모바일 |
+| --- | --- |
+| <img src="docs/screenshots/receiver.png" alt="수령처 앱" width="320"> | <img src="docs/screenshots/driver.png" alt="기사용 모바일" width="320"> |
+
+**로그인 (데모 계정 선택)**
+
+![로그인](docs/screenshots/login.png)
+
 ## 실행
 
 1. Node.js LTS 설치 (https://nodejs.org). 명령 프롬프트에서 `node -v` 로 확인.
