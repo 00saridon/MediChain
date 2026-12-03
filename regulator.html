@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MediChain 규제기관 콘솔</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+KR:wght@400;500;700&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+<style>
+/* VOICE: 감사관의 조회 전용 도구 — 판단 근거만 정확히 / IDEA: 감사 보고서 + 검증 도장
+   PICTURE: 전 구간 무결성 결과와 운송별 대조표 / COLOUR and TYPE: 시안 B 다크, IBM Plex
+   LAYOUT: 상단 바, 한 열 */
+header{display:flex;flex-wrap:wrap;gap:10px 20px;align-items:center;padding:10px max(2vw,16px);border-bottom:1px solid var(--line);position:sticky;top:0;background:var(--bg);z-index:5}
+.brand{font-family:'IBM Plex Mono',monospace;font-weight:500;letter-spacing:2px;color:var(--acc)}
+main{padding:20px max(2vw,16px);display:flex;flex-direction:column;gap:16px;max-width:1240px}
+.kpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}
+.kpi .l{font-size:13px;color:var(--mut)}.kpi .v{font-family:'IBM Plex Mono',monospace;font-size:clamp(22px,3vw,30px);margin-top:4px}
+.ro{font-size:12px;padding:4px 10px;border:1px solid var(--line);border-radius:999px;color:var(--mut)}
+@media(max-width:760px){.kpis{grid-template-columns:repeat(2,minmax(0,1fr))}}
+</style>
+</head>
+<body>
+<header><div class="brand">MEDICHAIN // AUDIT</div><span class="ro">조회 전용 · RegulatorMSP</span><span class="user" id="user" style="margin-left:auto"></span></header>
+<main id="view"><p class="notice">로그인을 기다리는 중…</p></main>
+<div class="toast" id="toast" role="status"></div>
+<script src="local-db.js"></script>
+<script src="lib.js"></script>
+<script>
+{
+const {esc,fmt,sha,canon,verifyBlocks,verifyShipment}=MC;
+const $=s=>document.querySelector(s);
+const ST=['출고 대기','인수인계','운송 중','도착','수령 완료'];
+let me=null,db=null,ships=[],loaded=false,chainRes=null,shipRes={},kpisRes={},allBlocks=null,busy=false;
+const num=v=>Number(v)||0;
+const toast=m=>{const t=$('#toast');t.textContent=m;t.style.display='block';clearTimeout(toast.k);toast.k=setTimeout(()=>t.style.display='none',3000)};
+const gt=g=>`<span class="grade g${num(g)}">G${num(g)}</span>`;
+async function loadAll(){const out=[];let cur=0;for(;;){const s=await db.collection('ledger').where('no','>',cur).orderBy('no','asc').limit(500).get();const d=s.docs.map(x=>x.data());out.push(...d);if(d.length<500)break;cur=d[d.length-1].no}return out}
+/* KPIS 대조: 운송 기록의 보고 해시 = 출고 이벤트에 실린 해시 = 원장 필드로 다시 계산한 해시 */
+async function checkKpis(s){const snap=await db.collection('epcis').where('ship','==',s.id).get();const evs=snap.docs.map(d=>d.data());const sh=evs.find(e=>e.type==='출고 등록');
+  const re=await sha(canon({gtin:s.gtin,lot:s.lot,qty:s.qty,from:s.mfr,to:s.place}));
+  const inEv=sh&&sh.doc?sh.doc['medichain:kpisHash']:null;
+  return {ok:!!(s.kpis&&s.kpis.hash===re&&inEv===re),why:!sh?'출고 이벤트 없음':inEv!==re?'출고 이벤트의 보고 해시 불일치':s.kpis.hash!==re?'보고 데이터와 운송 기록 불일치':''}}
+function render(){if(!me||!loaded)return;
+  const l=ships.slice().sort((a,b)=>b.id.localeCompare(a.id));
+  const csv=allBlocks?['block,time,event,shipment,msp,role,endorse,eventHash,hash,prev'].concat(allBlocks.map(b=>[b.no,new Date(b.ts).toISOString(),b.type,b.ship,b.msp,b.role,(b.endorse||[]).join('+'),b.eventHash,b.hash,b.prev].map(v=>`"${String(v).replace(/"/g,'""')}"`).join(','))).join('\n'):'';
+  $('#view').innerHTML=`<div class="kpis">${[['등록 운송',l.length],['온도 이탈 이력',l.filter(s=>(s.exc||[]).length).length],['격리',l.filter(s=>s.quar).length],['수량 불일치 신고',l.filter(s=>s.recvQty!=null&&s.recvQty!==s.qty).length]].map(([k,v])=>`<div class="card kpi"><div class="l">${k}</div><div class="v">${v}</div></div>`).join('')}</div>
+  <div class="card"><div class="hd"><h2>전 구간 원장 무결성</h2><button class="btn pri" id="chain" ${busy?'disabled':''}>${busy?'검증 중…':'전체 체인 검증'}</button></div>
+  ${chainRes?`<div class="banner ${chainRes.ok?'b-ok':'b-bad'}" style="margin:0">${chainRes.ok?`제네시스부터 ${chainRes.n}개 블록 전체의 해시와 연결이 일치합니다.`:`블록 #${num(chainRes.at).toLocaleString()}에서 실패: ${esc(chainRes.why)}`}</div>`:'<p class="empty" style="padding:0">원장 전체를 처음 블록부터 다시 계산해 해시 연결을 확인합니다.</p>'}</div>
+  <div class="card"><div class="hd"><h2>운송별 원본 대조 · KPIS 보고 대조</h2><button class="btn ghost" id="allship" ${busy?'disabled':''}>모든 운송 대조</button></div>
+  <div class="scroll"><table style="min-width:900px"><thead><tr><th>운송</th><th>등급</th><th>의약품·로트</th><th>제조사 → 수령처</th><th>상태</th><th>이탈</th><th>원본 대조</th><th>KPIS 대조</th><th></th></tr></thead><tbody>${l.map(s=>{const r=shipRes[s.id],k=kpisRes[s.id];return `<tr><td class="mono">${esc(s.id)}</td><td>${gt(s.grade)}</td><td>${esc(s.drug)}<br><span class="mono" style="color:var(--dim);font-size:12px">${esc(s.gtin)} · ${esc(s.lot)}</span></td><td>${esc(s.mfr)} → ${esc(s.place)}</td><td>${s.quar?'<span style="color:var(--bad)">격리</span>':ST[s.st]}${s.recvQty!=null&&s.recvQty!==s.qty?`<br><span style="color:var(--warn);font-size:12px">실수령 ${esc(s.recvQty)}/${esc(s.qty)}</span>`:''}</td><td class="mono">${(s.exc||[]).length}회 · ${num(s.excMin)}분</td><td>${!r?'—':r.ok?`<span style="color:var(--ok)">일치 ${r.items.length}건</span>`:`<span style="color:var(--bad)">불일치: ${esc(r.items.filter(x=>!x.ok).map(x=>'#'+x.b.no+' '+x.why).join(', '))}</span>`}</td><td>${!k?'—':k.ok?`<span style="color:var(--ok)">일치</span><br><span class="mono" style="font-size:12px;color:var(--dim)">${esc(s.kpis.receipt)}</span>`:`<span style="color:var(--bad)">${esc(k.why)}</span>`}</td><td><button class="btn sm ghost" data-v="${esc(s.id)}">대조</button></td></tr>`}).join('')}</tbody></table></div>
+  <p style="color:var(--mut);font-size:13px;margin:8px 0 0">원본 대조: 원장에 기록된 해시를 EPCIS 이벤트 원본과 기기 서명된 온도 로그(머클 루트)로 다시 계산해 비교합니다. KPIS 대조: KPIS 보고 데이터 해시가 출고 이벤트와 운송 기록에 똑같이 남아 있는지 확인합니다(시뮬레이션).</p></div>
+  <div class="card"><div class="hd"><h2>감사 자료 내보내기 (CSV)</h2><button class="btn pri" id="cp" ${allBlocks?'':'disabled'}>복사</button></div>${allBlocks?`<textarea id="csv" readonly style="height:180px" aria-label="원장 전체 CSV">${esc(csv)}</textarea>`:'<p class="empty" style="padding:0">전체 체인 검증을 실행하면 원장 전체를 내보낼 수 있습니다.</p>'}</div>`}
+document.addEventListener('click',async e=>{const t=e.target.closest('button');if(!t)return;if(t.id==='logout'){MC.logout();return}if(!db)return;
+  if(t.id==='chain'){busy=true;render();try{allBlocks=await loadAll();chainRes=await verifyBlocks(allBlocks);if(chainRes.ok&&allBlocks.length&&allBlocks[0].prev!=='0x'+'0'.repeat(64))chainRes={ok:false,at:allBlocks[0].no,why:'첫 블록이 제네시스가 아님'}}catch(_){toast('원장을 읽지 못했습니다')}busy=false;render();return}
+  if(t.dataset.v){t.disabled=true;shipRes[t.dataset.v]=await verifyShipment(db,t.dataset.v);kpisRes[t.dataset.v]=await checkKpis(ships.find(s=>s.id===t.dataset.v));render();return}
+  if(t.id==='allship'){busy=true;render();for(const s of ships){shipRes[s.id]=await verifyShipment(db,s.id);kpisRes[s.id]=await checkKpis(s);render()}busy=false;render();return}
+  if(t.id==='cp'){try{await navigator.clipboard.writeText($('#csv').value);toast('CSV를 복사했습니다')}catch(_){$('#csv').select();toast('선택된 텍스트를 직접 복사해 주세요')}}});
+MC.login({roles:['regulator'],title:'규제기관 콘솔',onUser:async u=>{me=u;$('#user').innerHTML=`<b>${esc(u.name)}</b> · ${esc(u.org)} <button class="btn sm ghost" id="logout">로그아웃</button>`;
+  const to=setTimeout(()=>{if(!loaded)$('#view').innerHTML='<p class="notice">공유 원장에 아직 연결되지 않았습니다.</p>'},10000);
+  db=await claude.use('db');if(!db){clearTimeout(to);$('#view').innerHTML='<p class="notice">공유 원장을 사용할 수 없습니다. claude.ai에 로그인한 상태에서 열어 주세요.</p>';return}
+  db.collection('shipments').onSnapshot(s=>{clearTimeout(to);ships=s.docs.map(d=>d.data());loaded=true;if(!busy)render()},()=>toast('원장 연결이 끊겼습니다. 새로고침해 주세요'));
+}});
+}
+</script>
+</body>
+</html>

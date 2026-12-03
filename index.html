@@ -1,0 +1,261 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MediChain 운영 콘솔</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+KR:wght@400;500;700&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+<style>
+/* VOICE: 관제센터 — 차분하고 정확한 운영 도구 / IDEA: 콜드체인 관제실 벽면 모니터 + 원장 로그
+   PICTURE: 실시간 운송 경로 지도와 원장 피드 / COLOUR and TYPE: 시안 B 다크 팔레트, IBM Plex
+   LAYOUT: 상단 바, 좌측 주 콘텐츠, 우측 경보·원장 레일 */
+header{display:flex;flex-wrap:wrap;gap:10px 20px;align-items:center;padding:10px max(2vw,16px);border-bottom:1px solid var(--line);position:sticky;top:0;background:var(--bg);z-index:5}
+.brand{font-family:'IBM Plex Mono',monospace;font-weight:500;letter-spacing:2px;color:var(--acc)}
+nav{display:flex;gap:4px;flex-wrap:wrap}
+nav a{padding:10px 12px;border-radius:6px;color:var(--mut);text-decoration:none;font-size:14px}
+nav a.on{background:var(--panel2);color:var(--ink)}
+nav a .n{display:inline-block;min-width:18px;margin-left:4px;padding:0 5px;border-radius:9px;background:var(--warn);color:#1A1204;font-size:11px;text-align:center}
+.stat{margin-left:auto;display:flex;gap:14px;flex-wrap:wrap;align-items:center;font-size:12px;color:var(--mut)}
+.sim{display:flex;flex-direction:row;align-items:center;gap:6px;min-height:44px;cursor:pointer;color:var(--mut);font-size:12px}.sim input{width:18px;height:18px;min-height:0}
+main{padding:20px max(2vw,16px);display:flex;flex-wrap:wrap;gap:16px}
+.col{flex:999 1 620px;display:flex;flex-direction:column;gap:16px}
+.rail{flex:1 1 320px;display:flex;flex-direction:column;gap:16px}
+.kpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}
+.kpi .l{font-size:13px;color:var(--mut)}.kpi .v{font-family:'IBM Plex Mono',monospace;font-size:clamp(22px,3vw,30px);margin-top:4px}
+.fig{position:relative;height:340px}.fig svg{position:absolute;inset:0;width:100%;height:100%}
+.feed .r{padding:8px 0;border-bottom:1px solid var(--line2);font-size:13px}
+.alert{background:#1F1608;border:1px solid #5C3D0A;border-radius:8px;padding:14px}
+.alert .t{font-weight:700;margin-top:4px}.alert p{margin:4px 0 10px;color:#D9C49B;font-size:13px}
+.ovl{position:fixed;inset:0;background:rgba(3,6,10,.7);display:none;z-index:20}.ovl.on{display:block}
+.drawer{position:absolute;right:0;top:0;bottom:0;width:min(600px,100%);background:var(--panel);border-left:1px solid var(--line);overflow-y:auto;padding:20px}
+.modal{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);width:min(600px,94vw);max-height:92vh;overflow-y:auto;background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:20px}
+.grid2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.steps{display:flex;gap:4px;margin:12px 0 4px}.steps i{flex:1;height:6px;border-radius:3px;background:var(--line)}
+.vr{font-size:12px;font-family:'IBM Plex Mono',monospace}
+@media(max-width:760px){.kpis{grid-template-columns:repeat(2,minmax(0,1fr))}.grid2{grid-template-columns:1fr}.stat{margin-left:0}}
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">MEDICHAIN // OPS</div>
+  <nav id="nav">
+    <a href="#dashboard" data-v="dashboard">관제</a>
+    <a href="#shipments" data-v="shipments">운송 관리</a>
+    <a href="#ledger" data-v="ledger">원장 탐색기</a>
+    <a href="#contracts" data-v="contracts">스마트컨트랙트</a>
+    <a href="#approvals" data-v="approvals">승인 대기</a>
+    <a href="#reports" data-v="reports">감사 보고</a>
+  </nav>
+  <div class="stat">
+    <label class="sim" id="simWrap" hidden><input type="checkbox" id="simOn" checked> 센서 시뮬레이터 <span id="simSt" class="mono" style="color:var(--dim)">대기</span></label>
+    <span id="blk" class="mono">블록 —</span>
+    <span class="user" id="user"></span>
+  </div>
+</header>
+<main id="view"><p class="notice">로그인을 기다리는 중…</p></main>
+<div class="ovl" id="ovl"></div>
+<div class="toast" id="toast" role="status"></div>
+<script src="local-db.js"></script>
+<script src="lib.js"></script>
+<script>
+{
+const {esc,fmt,A,can,inScope,w,SYSTEM,ROLE_NAME,commit,ev,anchor,readingSig,verifyBlocks,verifyAgainst,verifyShipment,seedScenario,pad,tab}=MC;
+const $=s=>document.querySelector(s);
+const CITY={'인천':[150,95],'서울':[190,90],'평택':[185,160],'오송':[240,200],'대전':[245,235],'대구':[370,290],'광주':[150,390],'울산':[470,300],'부산':[440,360]};
+const ST=['출고 대기','인수인계','운송 중','도착','수령 완료'];
+const STC=['var(--mut)','var(--acc)','var(--acc)','var(--warn)','var(--ok)'];
+let me=null,db=null,ships=[],rules=[],blocks=[],props=[],corr=[],tampered=[],head=null,loaded=false;
+let view='dashboard',open=null,vres=null,shipV=null,filter='all',query='',busy=false,seedP=null,tickN=0;
+const num=v=>Number(v)||0;
+const toast=m=>{const t=$('#toast');t.textContent=m;t.style.display='block';clearTimeout(toast.k);toast.k=setTimeout(()=>t.style.display='none',3000)};
+async function act(fn,ok){try{await fn();if(ok)toast(ok)}catch(e){toast(e.userMsg||(e.code==='invalid_argument'?'쓰기 권한이 없습니다 (공유 권한 Contributor 이상 필요)':e.code==='quota_exceeded'?'저장 공간 한도에 도달했습니다':'저장하지 못했습니다. 다시 시도해 주세요'))}}
+const mine=()=>ships.filter(s=>inScope(me,s));
+const ruleOf=s=>rules.find(r=>r.id===s.rule)||{id:s.rule,name:'—',grade:s.grade,min:s.min,max:s.max,mins:s.mins,on:true};
+const gradeTag=g=>`<span class="grade g${num(g)}" title="위험 등급 ${num(g)}">G${num(g)}</span>`;
+const pill=s=>s.quar?`<span class="pill" style="color:var(--bad)">격리</span>`:s.excOpen?`<span class="pill pulse" style="color:var(--warn)">온도 이탈</span>`:s.quality==='requested'?`<span class="pill" style="color:var(--warn)">품질 판정 대기</span>`:s.st===2&&num(s.prog)>=1?`<span class="pill" style="color:var(--warn)">도착 처리 대기</span>`:`<span class="pill" style="color:${STC[s.st]}">${ST[s.st]}</span>`;
+const corrected=b=>corr.some(c=>c.doc&&c.doc['medichain:correctsEventID']==='urn:uuid:'+b.eventId);
+
+/* ---------- 화면 ---------- */
+function map(){const act=mine().filter(s=>s.st>=1&&s.st<=3);
+  const lines=act.map(s=>{const P=CITY[s.from],Q=CITY[s.to];if(!P||!Q)return '';const p=Math.min(1,num(s.prog)),x=P[0]+(Q[0]-P[0])*p,y=P[1]+(Q[1]-P[1])*p,c=s.quar?'#FF7A7A':s.excOpen?'#F5A524':'#5CD6F0';
+    return `<line x1="${P[0]}" y1="${P[1]}" x2="${Q[0]}" y2="${Q[1]}" stroke="${c}" stroke-opacity=".5" stroke-width="2" stroke-dasharray="6 6"/><circle cx="${x}" cy="${y}" r="7" fill="${c}"><title>${esc(s.id)}</title></circle>${s.excOpen||s.quar?`<text x="${x+12}" y="${y-10}" fill="${c}" font-size="13">${esc(s.id.slice(-3))} · ${esc(s.temp)}°C</text>`:''}`}).join('');
+  const nodes=Object.entries(CITY).map(([n,[x,y]])=>`<circle cx="${x}" cy="${y}" r="4" fill="#3A4C62"/><text x="${x+8}" y="${y+16}" fill="#8FA1B5" font-size="13">${n}</text>`).join('');
+  const grid=Array.from({length:9},(_,i)=>`<path d="M0 ${i*55}H600M${i*75} 0V460" stroke="#16202D"/>`).join('');
+  return `<svg viewBox="0 0 600 460" preserveAspectRatio="xMidYMid meet" role="img" aria-label="운송 차량 실시간 위치 지도">${grid}${lines}${nodes}</svg>`}
+function table(list){if(!list.length)return `<p class="empty">조건에 맞는 운송이 없습니다.</p>`;
+  return `<div class="scroll"><table style="min-width:760px"><thead><tr><th>운송번호</th><th>등급</th><th>의약품</th><th>구간</th><th>수령처</th><th style="text-align:right">온도</th><th>상태</th></tr></thead><tbody>${list.map(s=>`<tr class="click" data-open="${esc(s.id)}" tabindex="0"><td class="mono">${esc(s.id)}</td><td>${gradeTag(s.grade)}</td><td>${esc(s.drug)}</td><td style="color:var(--mut)">${esc(s.from)} → ${esc(s.to)}</td><td>${esc(s.place)}</td><td class="mono" style="text-align:right;color:${s.excOpen?'var(--warn)':'var(--ink)'}">${esc(s.temp)}°C</td><td>${pill(s)}</td></tr>`).join('')}</tbody></table></div>`}
+const feedRow=b=>`<div class="r"><div class="mono" style="display:flex;justify-content:space-between;font-size:12px"><span style="color:var(--acc)">#${num(b.no).toLocaleString()}</span><span style="color:var(--dim)">${fmt.dt(b.ts)}</span></div><div>${esc(b.type)} <span style="color:var(--mut)">· ${esc(b.ship)}</span>${corrected(b)?' <span class="pill" style="color:var(--warn)">정정됨</span>':''}</div><div class="mono" style="font-size:12px;color:var(--dim)">${esc(b.msp)} · 보증 ${esc((b.endorse||[]).join('+'))} · ${fmt.sh(b.eventHash)}</div></div>`;
+function alertsBox(){const a=mine().filter(s=>s.alert&&!s.alert.ack);
+  if(!a.length)return `<div class="card"><div class="hd"><h2>경보</h2></div><p class="empty">미처리 경보가 없습니다.</p></div>`;
+  return a.slice(0,3).map(s=>`<div class="alert"><div class="mono" style="font-size:12px;color:var(--warn)">ALERT · ${fmt.tm(s.alert.ts)} · ${gradeTag(s.grade)}</div><div class="t">${esc(s.id)} 온도 범위 이탈</div><p>${esc(s.alert.msg)}<br>누적 이탈 ${num(s.excMin)}분 / 허용 ${esc(s.mins)}분 · ${esc(s.carrier)} ${esc(s.veh)}</p><div class="row">${can(me,'ack')?`<button class="btn warn" data-ack="${esc(s.id)}">확인 처리</button>`:''}${can(me,'quarantine')&&!s.quar?`<button class="btn ghost" data-quar="${esc(s.id)}">격리 지시</button>`:''}<button class="btn ghost" data-open="${esc(s.id)}">상세</button></div></div>`).join('')}
+const pendingProps=()=>props.filter(p=>p.status==='pending');
+const V={
+ dashboard(){const l=mine(),a=l.filter(s=>s.st>=1&&s.st<=3),ex=l.filter(s=>s.excOpen).length,q=l.filter(s=>s.quar||s.quality==='requested').length;
+  return `<section class="col"><div class="kpis">${[['운송 중',a.length,'var(--ink)'],['온도 이탈',ex,ex?'var(--warn)':'var(--ok)'],['격리·판정 대기',q,q?'var(--bad)':'var(--ok)'],['수령 완료',l.filter(s=>s.st===4).length,'var(--ok)']].map(([k,v,c])=>`<div class="card kpi"><div class="l">${k}</div><div class="v" style="color:${c}">${v}</div></div>`).join('')}</div>
+  <div class="card"><div class="hd"><h2>실시간 운송 경로</h2><span style="color:var(--mut);font-size:13px">차량 ${a.length}대 · 측정 5분 간격(시뮬레이션 8초)</span></div><div class="fig">${map()}</div></div>
+  <div class="card"><div class="hd"><h2>운송 목록</h2><a href="#shipments">전체 관리</a></div>${table(l)}</div></section>
+  <aside class="rail">${alertsBox()}<div class="card feed"><div class="hd"><h2>원장 실시간 피드</h2><a href="#ledger">탐색기</a></div>${blocks.filter(b=>me.role!=='mfr'||l.some(s=>s.id===b.ship)).slice(-8).reverse().map(feedRow).join('')||'<p class="empty">아직 블록이 없습니다.</p>'}</div></aside>`},
+ shipments(){const list=mine().filter(s=>(filter==='all'||(filter==='exc'?s.excOpen||s.quar||s.quality==='requested':String(s.st)===filter))&&(!query||(s.id+s.drug+s.lot+s.place).toLowerCase().includes(query.toLowerCase())));
+  return `<section class="col"><div class="card"><div class="hd"><h2>운송 관리 <span style="color:var(--mut);font-weight:400">${list.length}건${me.role==='mfr'?' · '+esc(me.org)+' 출하분':''}</span></h2>${can(me,'create')?'<button class="btn pri" id="new">+ 로트 등록·출고</button>':''}</div>
+  <div class="row" style="margin-bottom:12px"><input id="q" placeholder="운송번호·의약품·로트·수령처 검색" value="${esc(query)}" style="flex:1 1 260px" aria-label="검색"><select id="f" aria-label="상태 필터">${[['all','전체 상태'],...ST.map((n,i)=>[String(i),n]),['exc','이탈·격리·판정 대기']].map(([v,n])=>`<option value="${v}" ${filter===v?'selected':''}>${n}</option>`).join('')}</select></div>${table(list)}</div></section>`},
+ ledger(){const l=blocks.filter(b=>me.role!=='mfr'||mine().some(s=>s.id===b.ship)).slice().reverse().slice(0,80);
+  return `<section class="col"><div class="card"><div class="hd"><h2>원장 탐색기 <span style="color:var(--mut);font-weight:400">최근 ${blocks.length}블록 · 온체인에는 해시와 조직만 기록</span></h2><div class="row"><button class="btn pri" id="vfy">체인 무결성 검증</button>${can(me,'tamper')?`<button class="btn ghost" id="tmp">${tampered.length?'원본 변조 원복':'오프체인 원본 변조(데모)'}</button>`:''}</div></div>
+  ${vres?`<div class="banner ${vres.ok?'b-ok':'b-bad'}">${vres.ok?`검증 통과 — 최근 ${vres.n}개 블록의 해시와 연결이 모두 일치합니다.`:`검증 실패 — 블록 #${num(vres.at).toLocaleString()}: ${esc(vres.why)}`}</div>`:''}
+  ${tampered.length?`<div class="banner b-bad">시연용으로 ${esc(tampered[0].ship)}의 EPCIS 원본(오프체인)이 변조된 상태입니다. 원장은 그대로이므로 '원본 대조'에서 불일치로 드러납니다.</div>`:''}
+  <div class="scroll"><table style="min-width:900px"><thead><tr><th>블록</th><th>시각</th><th>이벤트</th><th>운송·대상</th><th>제출 조직</th><th>보증</th><th>이벤트 해시</th><th></th></tr></thead><tbody>${l.map(b=>`<tr><td class="mono" style="color:var(--acc)">#${num(b.no).toLocaleString()}</td><td class="mono" style="white-space:nowrap">${fmt.dt(b.ts)}</td><td>${esc(b.type)}${corrected(b)?' <span class="pill" style="color:var(--warn)">정정됨</span>':''}</td><td class="mono">${esc(b.ship)}</td><td class="mono" style="font-size:12px">${esc(b.msp)}<br><span style="color:var(--dim)">${esc(ROLE_NAME[b.role]||b.role)}</span></td><td class="mono" style="font-size:12px">${esc((b.endorse||[]).join(' + '))}</td><td class="mono" style="font-size:12px">${fmt.sh(b.eventHash)}<div class="vr" id="v-${num(b.no)}"></div></td><td><div class="row"><button class="btn sm ghost" data-vb="${num(b.no)}">원본 대조</button>${can(me,'correct')&&b.type!=='정정(오류 선언)'&&!b.eventId.startsWith('readings/')?`<button class="btn sm ghost" data-cor="${num(b.no)}">오류 선언</button>`:''}</div></td></tr>`).join('')}</tbody></table></div></div></section>`},
+ contracts(){return `<section class="col"><div class="card"><div class="hd"><h2>콜드체인 스마트컨트랙트 규칙</h2><span style="color:var(--mut);font-size:13px">변경은 품질책임자 2인 승인 후 원장에 기록·적용됩니다</span></div>
+  <div class="scroll"><table style="min-width:720px"><thead><tr><th>규칙</th><th>대상</th><th>등급</th><th>최저 °C</th><th>최고 °C</th><th>허용 이탈(분)</th><th>초과 시 조치</th>${can(me,'propose')?'<th></th>':''}</tr></thead><tbody>${rules.map(r=>`<tr><td class="mono">${esc(r.id)}</td><td>${esc(r.name)}</td><td>${gradeTag(r.grade)}</td><td class="mono">${esc(r.min)}</td><td class="mono">${esc(r.max)}</td><td class="mono">${esc(r.mins)}</td><td style="color:var(--mut);font-size:13px">${r.grade===1?'자동 격리·수령 차단':r.grade===2?'품질 판정 요청':'기록만'}</td>${can(me,'propose')?`<td><button class="btn sm ghost" data-chg="${esc(r.id)}">변경 요청</button></td>`:''}</tr>`).join('')}</tbody></table></div>
+  <p style="color:var(--mut);font-size:13px;margin:12px 0 0">등급은 2023년 개정된 생물학적제제 제품군 구분을 따릅니다. 1등급: 백신·냉장·냉동 제품군, 2등급: 사용 시 일정 기간 실온 보관 가능 제품군, 3등급: 실온 의약품. 허용 이탈 시간은 품목 허가 조건과 제조사 안정성 자료로 정해야 하며, 여기 값은 예시입니다.</p></div></section>`},
+ approvals(){const p=props.slice().sort((a,b)=>b.at-a.at);
+  return `<section class="col"><div class="card"><div class="hd"><h2>2인 승인 대기함</h2><span style="color:var(--mut);font-size:13px">요청자 본인은 승인할 수 없습니다</span></div>
+  ${p.length?`<div class="scroll"><table style="min-width:720px"><thead><tr><th>요청</th><th>내용</th><th>사유</th><th>요청자</th><th>상태</th><th></th></tr></thead><tbody>${p.map(x=>`<tr><td class="mono">${esc(x.id)}<br><span style="color:var(--dim)">${fmt.dt(x.at)}</span></td><td>${x.kind==='rule'?`규칙 ${esc(x.target)} · ${esc({min:'최저',max:'최고',mins:'허용 이탈'}[x.field]||x.field)} → <b class="mono">${esc(x.value)}</b>`:`${esc(x.target)} 격리 해제`}</td><td style="color:var(--mut)">${esc(x.reason)}</td><td>${esc(x.byName)}</td><td>${x.status==='pending'?'<span class="pill" style="color:var(--warn)">대기</span>':x.status==='approved'?`<span class="pill" style="color:var(--ok)">승인 · ${esc(x.approver)}</span>`:`<span class="pill" style="color:var(--bad)">반려 · ${esc(x.approver)}</span>`}</td><td>${x.status==='pending'&&can(me,'approve')?(x.by===me.id?'<span style="color:var(--dim);font-size:13px">본인 요청</span>':`<div class="row"><button class="btn sm pri" data-apv="${esc(x.id)}">승인</button><button class="btn sm ghost" data-rej="${esc(x.id)}">반려</button></div>`):''}</td></tr>`).join('')}</tbody></table></div>`:'<p class="empty">승인 요청이 없습니다.</p>'}</div></section>`},
+ reports(){const l=mine(),csv=['block,time,event,shipment,msp,role,endorse,eventHash,hash,prev'].concat(blocks.map(b=>[b.no,new Date(b.ts).toISOString(),b.type,b.ship,b.msp,b.role,(b.endorse||[]).join('+'),b.eventHash,b.hash,b.prev].map(v=>`"${String(v).replace(/"/g,'""')}"`).join(','))).join('\n');
+  return `<section class="col"><div class="kpis">${[['총 운송',l.length],['수령 완료',l.filter(s=>s.st===4).length],['이탈 이력 운송',l.filter(s=>(s.exc||[]).length).length],['격리',l.filter(s=>s.quar).length]].map(([k,v])=>`<div class="card kpi"><div class="l">${k}</div><div class="v">${v}</div></div>`).join('')}</div>
+  <div class="card"><div class="hd"><h2>KPIS 보고 대조</h2></div><div class="scroll"><table style="min-width:560px"><thead><tr><th>운송</th><th>KPIS 접수번호</th><th>보고 시각</th><th>보고 데이터 해시</th></tr></thead><tbody>${l.map(s=>`<tr><td class="mono">${esc(s.id)}</td><td class="mono">${esc(s.kpis&&s.kpis.receipt)}</td><td class="mono">${s.kpis?fmt.dt(s.kpis.at):'—'}</td><td class="mono" style="font-size:12px">${fmt.sh(s.kpis&&s.kpis.hash)}</td></tr>`).join('')}</tbody></table></div><p style="color:var(--mut);font-size:13px;margin:8px 0 0">KPIS 보고는 ERP가 기존 경로로 수행하고, MediChain은 접수번호와 보고 데이터 해시만 출고 이벤트에 연결합니다(시뮬레이션).</p></div>
+  <div class="card"><div class="hd"><h2>감사용 원장 내보내기 (최근 ${blocks.length}블록, CSV)</h2><button class="btn pri" id="cp">복사</button></div><textarea id="csv" readonly style="height:200px" aria-label="원장 CSV">${esc(csv)}</textarea></div></section>`}
+};
+let rq=0;
+function render(){if(rq)return;rq=requestAnimationFrame(()=>{rq=0;if(!me)return;
+  const a=document.activeElement;if(a&&a.closest('#view')&&/INPUT|SELECT|TEXTAREA/.test(a.tagName)&&a.id!=='q')return;
+  view=location.hash.slice(1)||'dashboard';if(!V[view])view='dashboard';
+  if(me.role==='mfr'&&['contracts','approvals'].includes(view))view='dashboard';
+  document.querySelectorAll('#nav a').forEach(x=>{x.classList.toggle('on',x.dataset.v===view);if(me.role==='mfr'&&['contracts','approvals'].includes(x.dataset.v))x.hidden=true});
+  const pa=$('#nav a[data-v=approvals]');if(pa)pa.innerHTML='승인 대기'+(pendingProps().length?`<span class="n">${pendingProps().length}</span>`:'');
+  $('#blk').textContent='블록 #'+(head?num(head.no).toLocaleString():'—');
+  if(!loaded)return;
+  if(!ships.length&&!blocks.length){$('#view').innerHTML=`<div class="notice"><h2 style="color:var(--ink)">공유 원장이 비어 있습니다</h2><p>설계서 구조(EPCIS 원본·해시 원장·위험 등급 규칙)에 맞춘 데모 시나리오 8건을 실제 체인코드 경로로 생성합니다.</p>${can(me,'seed')?`<button class="btn pri" id="seed" ${seedP?'disabled':''}>${seedP?`생성 중… ${seedP}`:'데모 시나리오 생성'}</button>`:'<p>관제원 또는 품질책임자 계정으로 로그인해 생성하세요.</p>'}</div>`;return}
+  $('#view').innerHTML=V[view]();
+  if(a&&a.id==='q'){const n=$('#q');if(n){n.focus();n.setSelectionRange(n.value.length,n.value.length)}}
+  if(open)drawer();});}
+function chart(s){const h=s.hist&&s.hist.length>1?s.hist:[s.temp,s.temp],W=500,Hh=120,lo=Math.min(s.min-2,...h),hi=Math.max(s.max+2,...h),y=v=>Hh-(v-lo)/(hi-lo)*Hh;
+  return `<svg viewBox="0 0 ${W} ${Hh}" style="width:100%;height:140px" role="img" aria-label="온도 추이, 허용 ${esc(s.min)}에서 ${esc(s.max)}도"><rect x="0" y="${y(s.max)}" width="${W}" height="${y(s.min)-y(s.max)}" fill="#173A2E" opacity=".6"/><polyline points="${h.map((v,i)=>`${(i/(h.length-1)*W).toFixed(1)},${y(num(v)).toFixed(1)}`).join(' ')}" fill="none" stroke="${s.excOpen?'#F5A524':'#3DDC97'}" stroke-width="2"/></svg>`}
+function drawer(){const s=ships.find(x=>x.id===open);if(!s||!inScope(me,s)){return}const bl=blocks.filter(b=>b.ship===s.id).reverse();const od=document.querySelector('.drawer'),st0=od?od.scrollTop:0;
+  const relPending=props.some(p=>p.kind==='release'&&p.target===s.id&&p.status==='pending');
+  const btns=[];
+  if(can(me,'ack')&&s.alert&&!s.alert.ack)btns.push(`<button class="btn warn" data-ack="${esc(s.id)}">경보 확인</button>`);
+  if(can(me,'quarantine')&&!s.quar&&s.st<4)btns.push(`<button class="btn ghost" data-quar="${esc(s.id)}">격리 지시</button>`);
+  if(can(me,'judge')&&s.quality==='requested')btns.push(`<button class="btn pri" data-judge="pass">품질 판정: 사용 가능</button><button class="btn ghost" data-judge="fail">사용 불가(격리)</button>`);
+  if(can(me,'propose')&&s.quar&&!relPending)btns.push(`<button class="btn ghost" id="relreq">격리 해제 요청(2인 승인)</button>`);
+  if(relPending)btns.push(`<span style="color:var(--warn);font-size:13px">격리 해제 승인 대기 중</span>`);
+  if(can(me,'inject')&&s.st>=1&&s.st<=3&&!s.bias)btns.push(`<button class="btn sm ghost" id="inject">온도 이상 주입(데모)</button>`);
+  $('#ovl').innerHTML=`<div class="drawer" role="dialog" aria-label="운송 상세"><div class="hd"><div><div class="mono" style="color:var(--mut);font-size:13px">${esc(s.id)} · ${gradeTag(s.grade)}</div><h2 style="font-size:20px">${esc(s.drug)}</h2></div><button class="btn ghost" id="cls">닫기</button></div>
+  ${pill(s)}<div class="steps">${ST.map((_,i)=>`<i style="${i<=s.st?'background:var(--acc)':''}"></i>`).join('')}</div><div class="row" style="justify-content:space-between;font-size:12px;color:var(--mut)">${ST.map(n=>`<span>${n}</span>`).join('')}</div>
+  ${s.quality==='requested'?'<div class="banner b-warn" style="margin-top:12px">2등급 품목의 허용 이탈 시간을 넘어 품질 판정이 요청되었습니다. 판정 전에는 수령 서명이 막힙니다.</div>':''}
+  <div class="grid2" style="margin:16px 0">${[['GTIN·로트',s.gtin+' · '+s.lot],['수량',s.qty+'단위'+(s.recvQty!=null&&s.recvQty!==s.qty?` (실수령 ${s.recvQty})`:'')],['구간',s.from+' → '+s.to],['수령처',s.place],['제조사',s.mfr],['운송사·차량',s.carrier+' · '+s.veh],['규칙',`${s.rule} · ${s.min}–${s.max}°C · 허용 ${s.mins}분`],['누적 이탈',num(s.excMin)+'분 · '+(s.exc||[]).length+'회'],['KPIS 접수',s.kpis?s.kpis.receipt:'—'],['온도 로거',s.device]].map(([k,v])=>`<div><div style="font-size:12px;color:var(--mut)">${k}</div><div>${esc(v)}</div></div>`).join('')}</div>
+  <div class="card"><div class="hd"><h2>온도 추이</h2><span class="mono" style="color:${s.excOpen?'var(--warn)':'var(--ink)'}">${esc(s.temp)}°C</span></div>${chart(s)}</div>
+  <div class="row" style="margin:16px 0">${btns.join('')}</div>
+  <div class="card feed"><div class="hd"><h2>이 운송의 원장 기록</h2><button class="btn sm ghost" id="vship">원본 대조 검증</button></div>
+  ${shipV&&shipV.id===s.id?`<div class="banner ${shipV.ok?'b-ok':'b-bad'}">${shipV.ok?`${shipV.items.length}개 블록 모두 오프체인 원본(EPCIS·온도 로그)과 일치합니다.`:`불일치 ${shipV.items.filter(x=>!x.ok).length}건: ${esc(shipV.items.filter(x=>!x.ok).map(x=>'#'+x.b.no+' '+x.why).join(', '))}`}</div>`:''}
+  ${bl.map(feedRow).join('')||'<p class="empty">최근 블록 범위에 기록이 없습니다.</p>'}</div></div>`;
+  $('#ovl').classList.add('on');const nd=document.querySelector('.drawer');if(nd)nd.scrollTop=st0;}
+function modalNew(){const o=x=>x.map(v=>`<option>${esc(v)}</option>`).join('');const places=MC.ACCOUNTS.filter(a=>a.role==='receiver').map(a=>a.org);
+  $('#ovl').innerHTML=`<form class="modal" id="nf" role="dialog" aria-label="로트 등록·출고"><div class="hd"><h2 style="font-size:18px">로트 등록·출고 (${esc(me.org)})</h2><button type="button" class="btn ghost" id="cls">취소</button></div>
+  <div class="grid2"><label>의약품명<input name="drug" required placeholder="예: mRNA 백신"></label><label>보관 규칙<select name="rule">${rules.map(r=>`<option value="${esc(r.id)}">${esc(r.id)} · ${esc(r.name)} · G${r.grade}</option>`).join('')}</select></label>
+  <label>GTIN (14자리)<input name="gtin" required pattern="[0-9]{14}" inputmode="numeric" placeholder="08801234000000"></label><label>로트번호<input name="lot" required></label>
+  <label>유효기간<input name="exp" required placeholder="예: 2027.06"></label><label>수량<input name="qty" type="number" min="1" required></label>
+  <label>출발지<select name="from">${o(Object.keys(CITY))}</select></label><label>도착 도시<select name="to">${o(Object.keys(CITY).reverse())}</select></label>
+  <label>수령기관<select name="place">${o(places)}</select></label><label>운송사<select name="carrier">${o(['한빛콜드로지스','메디트랜스'])}</select></label></div>
+  <p style="color:var(--mut);font-size:13px">등록하면 EPCIS 로트 등록·출고 이벤트 2건이 만들어지고, 원장에는 해시만 기록됩니다. KPIS 공급내역 보고는 ERP 경로로 처리된 것으로 시뮬레이션합니다.</p>
+  <p id="err" style="color:var(--bad);font-size:13px;min-height:20px"></p><button class="btn pri" style="width:100%">등록하고 원장에 기록</button></form>`;
+  open=null;$('#ovl').classList.add('on');}
+function modalForm(title,body,id){$('#ovl').innerHTML=`<form class="modal" id="${id}" role="dialog" aria-label="${esc(title)}"><div class="hd"><h2 style="font-size:18px">${esc(title)}</h2><button type="button" class="btn ghost" id="cls">취소</button></div>${body}<p id="err" style="color:var(--bad);font-size:13px;min-height:20px"></p><button class="btn pri" style="width:100%">제출</button></form>`;$('#ovl').classList.add('on')}
+function closeOv(){$('#ovl').classList.remove('on');$('#ovl').innerHTML='';open=null;shipV=null}
+
+/* ---------- 이벤트 ---------- */
+let pending={};
+document.addEventListener('click',async e=>{const t=e.target.closest('button,[data-open]');if(!t)return;if(t.id==='logout'){MC.logout();return}if(!db||!me)return;const d=t.dataset;
+  if(t.id==='seed'){seedP='0/8';render();try{await seedScenario(db,(i,n)=>{seedP=i+'/'+n;render()});toast('데모 시나리오를 생성했습니다')}catch(err){toast(err.userMsg||'생성하지 못했습니다. 권한(Contributor 이상)을 확인하세요')}seedP=null;render();return}
+  if(d.open){open=d.open;shipV=null;drawer();return}
+  if(t.id==='cls'){closeOv();return}
+  const S=id=>ships.find(x=>x.id===id);
+  if(d.ack){act(()=>A.ack(db,me,S(d.ack)),'경보 확인이 원장에 기록되었습니다');return}
+  if(d.quar){const s=S(d.quar);pending={kind:'quar',id:s.id};modalForm(s.id+' 격리 지시',`<label>사유<input name="reason" required value="온도 이탈 확인 전 사용 금지"></label>`,'qf');return}
+  if(d.judge){const s=S(open);t.disabled=true;act(()=>A.judge(db,me,s,d.judge==='pass'),d.judge==='pass'?'사용 가능으로 판정했습니다':'사용 불가로 판정하고 격리했습니다');return}
+  if(t.id==='relreq'){pending={kind:'release',id:open};modalForm(open+' 격리 해제 요청',`<label>해제 사유(품질 판정 근거)<input name="reason" required placeholder="예: 안정성 자료 검토 결과 품질 영향 없음"></label><p style="color:var(--mut);font-size:13px">다른 품질책임자가 승인하면 원장에 기록되고 해제됩니다.</p>`,'pf');return}
+  if(t.id==='inject'){const s=S(open);act(()=>w(()=>db.doc('shipments/'+s.id).update({bias:1})),'센서 값이 상승하기 시작합니다(데모)');return}
+  if(t.id==='vship'){t.disabled=true;shipV=Object.assign({id:open},await verifyShipment(db,open));drawer();return}
+  if(t.id==='new'){modalNew();return}
+  if(t.id==='vfy'){vres=await verifyBlocks(blocks);render();return}
+  if(d.vb){const b=blocks.find(x=>x.no===+d.vb),r=await verifyAgainst(db,b),el=$('#v-'+d.vb);if(el){el.textContent=r.ok?(r.kind==='temp'?`일치 · 측정 ${r.n}건 머클 루트`:r.signed?'일치 · EPCIS 원본 · 기관 서명':'일치 · EPCIS 원본'):'불일치 · '+r.why;el.style.color=r.ok?'var(--ok)':'var(--bad)'}return}
+  if(d.cor){const b=blocks.find(x=>x.no===+d.cor);pending={kind:'cor',no:b.no};modalForm(`블록 #${b.no.toLocaleString()} 오류 선언`,`<p style="color:var(--mut);font-size:13px">원래 기록은 지우지 않고, EPCIS 오류 선언 이벤트를 새로 남깁니다.</p><label>정정 사유<input name="reason" required placeholder="예: 수량 오기"></label>`,'cf');return}
+  if(t.id==='tmp'){if(tampered.length){const x=tampered[0];act(()=>w(()=>db.doc('epcis/'+x.id).update({doc:x.orig,orig:null,tampered:false})),'원본을 되돌렸습니다')}
+    else{const b=blocks.slice().reverse().find(x=>x.type==='출고 등록');if(!b)return;const snap=await db.doc('epcis/'+b.eventId).get();if(!snap.exists)return;const ed=snap.data();const doc=JSON.parse(JSON.stringify(ed.doc));if(doc.quantityList)doc.quantityList[0].quantity=num(doc.quantityList[0].quantity)+50;
+      act(()=>w(()=>db.doc('epcis/'+b.eventId).update({orig:ed.doc,doc,tampered:true})),b.ship+' 출고 원본 수량을 몰래 바꿨습니다. 원본 대조를 실행해 보세요')}
+    vres=null;return}
+  if(d.chg){const r=rules.find(x=>x.id===d.chg);pending={kind:'rule',id:r.id};modalForm(`${r.id} ${r.name} 변경 요청`,`<div class="grid2"><label>항목<select name="field"><option value="min">최저 °C (현재 ${esc(r.min)})</option><option value="max">최고 °C (현재 ${esc(r.max)})</option><option value="mins">허용 이탈 분 (현재 ${esc(r.mins)})</option></select></label><label>새 값<input name="value" type="number" step="0.5" required></label></div><label style="margin-top:12px">사유<input name="reason" required placeholder="예: 제조사 안정성 자료 개정"></label>`,'rf');return}
+  if(d.apv||d.rej){const p=props.find(x=>x.id===(d.apv||d.rej));t.disabled=true;act(()=>A.approve(db,me,p,!!d.apv,ships),d.apv?'승인되어 원장에 기록되었습니다':'반려했습니다');return}
+  if(t.id==='cp'){try{await navigator.clipboard.writeText($('#csv').value);toast('CSV를 복사했습니다')}catch(_){$('#csv').select();toast('선택된 텍스트를 직접 복사해 주세요')}}
+});
+document.addEventListener('keydown',e=>{if(e.key==='Enter'&&e.target.dataset&&e.target.dataset.open){open=e.target.dataset.open;drawer()}if(e.key==='Escape'&&$('#ovl').classList.contains('on'))closeOv()});
+$('#ovl').addEventListener('click',e=>{if(e.target.id==='ovl')closeOv()});
+document.addEventListener('input',e=>{if(e.target.id==='q'){query=e.target.value;render()}});
+document.addEventListener('change',e=>{if(e.target.id==='f'){filter=e.target.value;render()}});
+document.addEventListener('submit',async e=>{e.preventDefault();if(!db)return;const f=Object.fromEntries(new FormData(e.target));const btn=e.target.querySelector('button.pri');const err=m=>{$('#err').textContent=m;btn.disabled=false};btn.disabled=true;
+  try{
+    if(e.target.id==='nf'){if(f.from===f.to)return err('출발지와 도착 도시가 같습니다.');if(!MC.gtinCheck(f.gtin))return err(`GTIN 체크디지트가 맞지 않습니다. 앞 13자리 기준 마지막 자리는 ${MC.gtinDigit(f.gtin.slice(0,13))}입니다.`);const r=rules.find(x=>x.id===f.rule);const id='SHP-'+Date.now().toString().slice(-8);
+      await A.create(db,me,{id,drug:f.drug.trim(),gtin:f.gtin,lot:f.lot.trim(),exp:f.exp.trim(),qty:+f.qty,rule:r.id,grade:r.grade,min:r.min,max:r.max,mins:r.mins,from:f.from,to:f.to,place:f.place,carrier:f.carrier,temp:+((r.min+r.max)/2).toFixed(1)});closeOv();toast(id+' 등록 · 기사용 모바일과 수령처 앱에 바로 나타납니다')}
+    if(e.target.id==='qf'){await A.quarantine(db,me,ships.find(x=>x.id===pending.id),f.reason.trim(),false);closeOv();toast('격리 지시가 원장에 기록되었습니다')}
+    if(e.target.id==='pf'){await A.propose(db,me,{kind:'release',target:pending.id,reason:f.reason.trim()});closeOv();toast('승인 대기함에 올렸습니다. 다른 품질책임자의 승인이 필요합니다')}
+    if(e.target.id==='rf'){const v=parseFloat(f.value);if(isNaN(v))return err('값을 입력하세요.');await A.propose(db,me,{kind:'rule',target:pending.id,field:f.field,value:v,reason:f.reason.trim()});closeOv();toast('승인 대기함에 올렸습니다')}
+    if(e.target.id==='cf'){await A.correct(db,me,blocks.find(x=>x.no===pending.no),f.reason.trim());closeOv();toast('오류 선언 이벤트가 원장에 기록되었습니다')}
+  }catch(x){err(x.userMsg||(x.code==='invalid_argument'?'쓰기 권한이 없습니다.':'저장하지 못했습니다. 다시 시도해 주세요.'))}});
+window.addEventListener('hashchange',()=>{vres=null;render();scrollTo(0,0)});
+
+/* ---------- IoT 센서 시뮬레이터 (한 창만 리더) : 8초 = 측정 5분 ---------- */
+async function simTick(){
+  if(!db||!$('#simOn').checked){$('#simSt').textContent='꺼짐';return}
+  let lead=false;try{lead=(await db.doc('meta2/sim').acquire({holder:tab,ttlMs:25000})).acquired}catch(_){}
+  $('#simSt').textContent=lead?'동작 중':'다른 창에서 동작 중';if(!lead)return;tickN++;
+  for(const s0 of ships.filter(x=>x.st>=1&&x.st<=3)){
+    const s=JSON.parse(JSON.stringify(s0)),r=ruleOf(s),mid=(r.min+r.max)/2,now=Date.now();
+    let t=+(num(s.temp)+(Math.random()-.5)*.35+(mid-num(s.temp))*.05+(s.bias>0?.35:0)).toFixed(1);
+    const up={temp:t,hist:(s.hist||[]).concat(t).slice(-48)};
+    if(s.st===2&&!s.quar&&num(s.prog)<1)up.prog=Math.min(1,num(s.prog)+.01);
+    try{
+      // 기기 서명된 측정값을 15분(6회) 구간 문서에 쌓고, 구간이 차면 머클 루트를 원장에 앵커링
+      const wid=s.win&&s.win.n<6?s.win.id:s.id+'-'+now;
+      const rs=s.win&&s.win.n<6?await db.doc('readings/'+wid).get():null;
+      const vals=(rs&&rs.exists?rs.data().values:[]).concat([{t:now,v:t,sig:await readingSig(s.device,now,t)}]);
+      await w(()=>db.doc('readings/'+wid).set({id:wid,ship:s.id,device:s.device,values:vals,closed:false}));
+      if(vals.length>=6){await anchor(db,s,{id:wid,values:vals});up.win=null}else up.win={id:wid,n:vals.length};
+      const out=r.on&&(t<r.min||t>r.max);let ev2=null;
+      if(out){const exc=(s.exc||[]).slice();if(!s.excOpen){up.excOpen=now;exc.push({at:now,peak:t,mins:5});up.alert={ts:now,ack:false,msg:`${s.drug} · ${t}°C (허용 ${r.min}–${r.max}°C)`};ev2=['온도 이탈','sensor_reporting',{sensorElementList:[{sensorMetadata:{time:new Date(now).toISOString(),deviceID:'urn:medichain:device:'+s.device},sensorReport:[{type:'Temperature',value:t,uom:'CEL'}]}]}]}
+        else{const x=Object.assign({},exc[exc.length-1]);x.peak=Math.max(num(x.peak),t);x.mins=num(x.mins)+5;exc[exc.length-1]=x}
+        up.exc=exc;up.excMin=num(s.excMin)+5}
+      else if(s.excOpen){up.excOpen=null;up.bias=0;ev2=['온도 복귀','sensor_reporting',{sensorElementList:[{sensorMetadata:{time:new Date(now).toISOString(),deviceID:'urn:medichain:device:'+s.device},sensorReport:[{type:'Temperature',value:t,uom:'CEL'}]}]}]}
+      if(ev2)await commit(db,SYSTEM,{type:ev2[0],ship:s.id,doc:ev(s,SYSTEM,now,ev2[1],'in_transit',ev2[2]),shipUpdate:up,endorse:['OperatorMSP','IoTGatewayMSP']});
+      else await w(()=>db.doc('shipments/'+s.id).update(up));
+      const exMin=up.excMin!=null?up.excMin:num(s.excMin);
+      if(exMin>num(r.mins)){
+        if(r.grade===1&&!s.quar)await A.quarantine(db,SYSTEM,s,`허용 이탈 시간 초과(${exMin}분 > ${r.mins}분)`,true);
+        if(r.grade===2&&s.quality==='none'){await commit(db,SYSTEM,{type:'품질 판정 요청',ship:s.id,doc:ev(s,SYSTEM,Date.now(),'inspecting','in_transit',{'medichain:reason':`누적 이탈 ${exMin}분 > 허용 ${r.mins}분`}),shipUpdate:{quality:'requested',bias:0},endorse:['OperatorMSP','IoTGatewayMSP']})}
+      }
+    }catch(_){}
+  }
+}
+
+/* ---------- 시작 ---------- */
+MC.login({roles:['ops','qa','mfr'],title:'운영 콘솔',onUser:async u=>{
+  me=u;$('#user').innerHTML=`<b>${esc(u.name)}</b> ${esc(u.title)} · ${esc(u.org)} <button class="btn sm ghost" id="logout">로그아웃</button>`;
+  if(['ops','qa'].includes(u.role))$('#simWrap').hidden=false;
+  $('#view').innerHTML='<p class="notice">공유 원장에 연결하는 중…</p>';
+  const to=setTimeout(()=>{if(!loaded)$('#view').innerHTML='<p class="notice">공유 원장에 아직 연결되지 않았습니다. 연결되면 자동으로 표시됩니다.</p>'},10000);
+  db=await claude.use('db');
+  if(!db){clearTimeout(to);$('#view').innerHTML='<p class="notice">공유 원장을 사용할 수 없습니다. claude.ai에 로그인한 상태에서 열어 주세요.</p>';return}
+  const err=()=>{clearTimeout(to);toast('원장 연결이 끊겼습니다. 새로고침해 주세요')};
+  let got={s:0,b:0};const ready=()=>{if(got.s&&got.b){clearTimeout(to);loaded=true}render()};
+  db.collection('shipments').onSnapshot(s=>{ships=s.docs.map(d=>d.data()).sort((a,b)=>(a.st===4)-(b.st===4)||b.id.localeCompare(a.id));got.s=1;ready()},err);
+  db.collection('ledger').orderBy('no','desc').limit(200).onSnapshot(s=>{blocks=s.docs.map(d=>d.data()).reverse();got.b=1;ready()},err);
+  db.collection('ruleset').onSnapshot(s=>{rules=s.docs.map(d=>d.data());render()},err);
+  db.collection('proposals').onSnapshot(s=>{props=s.docs.map(d=>d.data());render()},err);
+  db.collection('epcis').where('type','==','정정(오류 선언)').onSnapshot(s=>{corr=s.docs.map(d=>d.data());render()},err);
+  db.collection('epcis').where('tampered','==',true).onSnapshot(s=>{tampered=s.docs.map(d=>d.data());render()},err);
+  db.doc('meta2/head').onSnapshot(s=>{head=s.exists?s.data():null;render()},err);
+  if(['ops','qa'].includes(u.role))setInterval(simTick,8000);
+}});
+}
+</script>
+</body>
+</html>

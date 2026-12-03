@@ -1,0 +1,296 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MediChain 수령처 앱</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+KR:wght@400;500;700&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+<style>
+/* VOICE: 약제부 검수대 — 스캔하면 바로 판정 / IDEA: 검수대 스캐너 + 원장 영수증
+   PICTURE: 스캔 결과가 쌓이는 검수 목록과 큰 진행 카운터 / COLOUR and TYPE: 시안 B 다크, IBM Plex
+   LAYOUT: 한 열(최대 720px), 하단 탭 바 — PC 검수대와 모바일 모두 */
+body{font-size:16px}
+.app{max-width:720px;margin:0 auto;min-height:100vh;display:flex;flex-direction:column;padding-bottom:84px}
+.top{padding:20px 16px 8px;display:flex;align-items:center;gap:12px}
+.top h1{margin:0;font-size:22px;line-height:1.2}
+.sub{font-size:13px;color:var(--mut)}
+.wrap{padding:8px 16px;display:flex;flex-direction:column;gap:12px}
+.card{border-radius:12px}
+.ship{display:block;width:100%;text-align:left;background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:16px;color:inherit}
+.ship:hover{border-color:#2E4157}
+.bar{display:flex;gap:4px;margin-top:12px}.bar i{flex:1;height:5px;border-radius:3px;background:var(--line)}
+.icon{width:44px;height:44px;flex:none;border-radius:10px;border:1px solid var(--line);background:var(--panel);display:flex;align-items:center;justify-content:center;color:var(--ink)}
+.big{font-family:'IBM Plex Mono',monospace;font-size:clamp(48px,12vw,64px);line-height:1.1;font-weight:500}
+.gauge{position:relative;height:8px;border-radius:4px;background:var(--line2);margin-top:14px}
+.gauge .ok{position:absolute;top:0;bottom:0;background:#173A2E;border-radius:4px}
+.gauge .m{position:absolute;top:-4px;width:4px;height:16px;border-radius:2px}
+.g2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.tl{display:flex;gap:12px}.tl .d{display:flex;flex-direction:column;align-items:center}.tl .d i{width:10px;height:10px;border-radius:50%}.tl .d b{width:2px;flex:1;background:var(--line)}
+.tl .c{padding-bottom:12px;font-size:14px}
+.btn{min-height:48px;border-radius:12px;font-size:15px}
+input,select{width:100%;min-height:48px;border-radius:12px}
+.chk{display:flex;flex-direction:row;gap:10px;align-items:center;font-size:15px;color:var(--ink);min-height:44px}.chk input{width:22px;height:22px;min-height:0;flex:none}
+.tabs{position:fixed;bottom:0;left:0;right:0;background:var(--panel);border-top:1px solid var(--line);display:flex;justify-content:center;z-index:5}
+.tabs div{max-width:720px;width:100%;display:flex}
+.tabs a{flex:1;text-align:center;padding:12px 0 18px;color:var(--mut);text-decoration:none;font-size:13px}
+.tabs a.on{color:var(--acc);font-weight:700}
+.res{text-align:center;padding:24px 16px}
+.chips{display:flex;gap:8px;flex-wrap:wrap}.chips button{min-height:44px;padding:0 14px;border-radius:999px;border:1px solid var(--line);background:var(--panel);color:var(--ink)}
+.scanbox{display:flex;flex-direction:column;gap:6px;background:#0C131E;border:2px solid var(--acc);border-radius:12px;padding:12px}
+.scanbox input{font-family:'IBM Plex Mono',monospace;border:0;background:transparent;padding:0;min-height:40px}
+.scanbox input:focus-visible{outline:none}
+.log{display:flex;flex-direction:column;gap:6px;max-height:360px;overflow-y:auto}
+.log .it{display:flex;gap:10px;align-items:flex-start;padding:8px 10px;border-radius:8px;background:var(--panel2);font-size:14px}
+.log .it i{width:10px;height:10px;border-radius:50%;margin-top:6px;flex:none}
+.count{font-family:'IBM Plex Mono',monospace;font-size:44px;line-height:1}
+textarea{min-height:140px}
+.offbar{background:#1F1608;border-bottom:1px solid #5C3D0A;color:var(--warn);padding:10px 16px;font-size:14px;text-align:center}
+</style>
+</head>
+<body>
+<div id="offbar"></div>
+<div class="app"><div id="view"><p class="notice">로그인을 기다리는 중…</p></div></div>
+<nav class="tabs" aria-label="주 메뉴"><div>
+  <a href="#inbound" data-v="inbound">입고 예정</a>
+  <a href="#scan" data-v="scan">스캔 검수</a>
+  <a href="#verify" data-v="verify">진위 확인</a>
+  <a href="#history" data-v="history">수령 이력</a>
+  <a href="#me" data-v="me">내 기관</a>
+</div></nav>
+<div class="toast" id="toast" role="status"></div>
+<script src="local-db.js"></script>
+<script src="lib.js"></script>
+<script>
+{
+const {esc,fmt,A,inScope,verifyShipment,GS1,sha,canon,loadCert,registerCert,revokeCert,signerFor,loggerRecords,loggerCSV,parseLoggerCSV,loggerCompare}=MC;
+const $=s=>document.querySelector(s);
+const ST=['출고 대기','인수인계','운송 중','도착','수령 완료'];
+let me=null,db=null,dl=null,ships=[],live=[],loaded=false,cur=null,signing=false,vres=null,vship=null,vfor=null,cert=null,certDoc=null;
+let allCerts=[],kmap={},offline=false,lastSync=null,queue=[],sessions={},active=null,logRes={},logText={},reporting=false,prevSt={};
+const num=v=>Number(v)||0;
+const toast=m=>{const t=$('#toast');t.textContent=m;t.style.display='block';clearTimeout(toast.k);toast.k=setTimeout(()=>t.style.display='none',3200)};
+const LS={get(k,d){try{const v=localStorage.getItem(k);return v?JSON.parse(v):d}catch(_){return d}},set(k,v){try{localStorage.setItem(k,JSON.stringify(v))}catch(_){}}};
+const qKey=()=>'mc-queue-'+me.id,sKey=()=>'mc-scan-'+me.id;
+const saveQ=()=>LS.set(qKey(),queue),saveS=()=>LS.set(sKey(),sessions);
+const mine=()=>ships.filter(s=>inScope(me,s));
+const queued=id=>queue.find(q=>q.shipId===id&&q.status==='pending');
+const excs=s=>s.exc||[];
+const gt=g=>`<span class="grade g${num(g)}">G${num(g)}</span>`;
+const pill=s=>queued(s.id)?`<span class="pill" style="color:var(--warn)">사용 보류 · 제출 대기</span>`:s.st===4?`<span class="pill" style="color:var(--ok)">수령 완료</span>`:s.quar?`<span class="pill" style="color:var(--bad)">사용 보류</span>`:s.quality==='requested'?`<span class="pill" style="color:var(--warn)">품질 판정 대기</span>`:excs(s).length?`<span class="pill" style="color:var(--warn)">이탈 이력</span>`:`<span class="pill" style="color:var(--acc)">${ST[s.st]}</span>`;
+const bar=s=>`<div class="bar">${[0,1,2,3].map(i=>`<i style="${i<=Math.min(s.st,3)?'background:var(--acc)':''}"></i>`).join('')}</div><div class="row sub" style="justify-content:space-between;font-size:12px;margin-top:6px"><span>출고</span><span>인수인계</span><span>운송 중</span><span>도착</span></div>`;
+const back=`<button class="icon" id="back" aria-label="뒤로"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M15 6l-6 6 6 6"/></svg></button>`;
+const card=s=>`<button class="ship" data-open="${esc(s.id)}"><div class="row" style="justify-content:space-between"><span class="mono sub">${esc(s.id)}</span>${pill(s)}</div><div style="font-size:18px;font-weight:700;margin-top:6px">${esc(s.drug)} ${gt(s.grade)}</div><div class="sub">로트 ${esc(s.lot)} · ${esc(s.qty)}단위 · ${s.st===4?'수령자 '+esc(s.signer):s.st>=3?'도착 완료':'도착 예정 '+fmt.hm(s.eta)}${sessions[s.id]?` · 검수 ${okCount(sessions[s.id])}/${esc(s.qty)}`:''}</div>${s.st<4?bar(s):''}</button>`;
+function chart(s){const h=s.hist&&s.hist.length>1?s.hist:[s.temp,s.temp],W=320,Hh=70,lo=Math.min(s.min-2,...h),hi=Math.max(s.max+2,...h),y=v=>Hh-(v-lo)/(hi-lo)*Hh;
+  return `<svg viewBox="0 0 ${W} ${Hh}" style="width:100%;height:80px;margin-top:10px" role="img" aria-label="최근 온도 추이"><rect x="0" y="${y(s.max)}" width="${W}" height="${y(s.min)-y(s.max)}" fill="#173A2E" opacity=".7"/><polyline points="${h.map((v,i)=>`${(i/(h.length-1)*W).toFixed(1)},${y(num(v)).toFixed(1)}`).join(' ')}" fill="none" stroke="${s.excOpen?'#F5A524':'#3DDC97'}" stroke-width="2"/></svg>`}
+
+/* ---------- 스캔 검수 ---------- */
+const okCount=se=>se.scans.filter(x=>x.status==='ok').length;
+const SC={ok:['var(--ok)','정상'],bad:['var(--bad)','불일치'],dup:['var(--warn)','중복'],warn:['var(--warn)','확인 필요']};
+async function startSession(s){
+  if(!sessions[s.id])sessions[s.id]={shipId:s.id,scans:[],startedAt:Date.now()};
+  const se=sessions[s.id];active=s.id;
+  if(se.mode==null&&!offline){
+    se.mode='lot';se.serialOk=false;se.serialCount=0;
+    try{const sd=await db.doc('serials/'+s.id).get();
+      if(sd.exists){const d=sd.data();const evs=(await db.collection('epcis').where('ship','==',s.id).get()).docs.map(x=>x.data());const shp=evs.find(x=>x.type==='출고 등록');
+        const h=await sha(canon(d.list));se.mode='serial';se.serialCount=d.list.length;se.serialOk=!!(shp&&shp.doc&&shp.doc['medichain:serialListHash']===h&&d.hash===h);se.serials=se.serialOk?d.list:null}}catch(_){}
+  }
+  saveS();
+}
+function judge(s,se,p){
+  if(!p.ok)return['bad','바코드를 해석하지 못했습니다'+(p.errors.length?' · '+p.errors.join(', '):'')];
+  if(p.gtin!==s.gtin)return['bad',`다른 품목 (GTIN ${p.gtin})`];
+  if(p.lot&&p.lot!==s.lot)return['bad',`로트 불일치 · 발송 ${s.lot} / 스캔 ${p.lot}`];
+  const ex=GS1.expOf(s);if(p.exp&&ex&&p.exp.slice(0,4)!==ex)return['bad',`유효기간 불일치 · 발송 ${s.exp} / 스캔 20${p.exp.slice(0,2)}.${p.exp.slice(2,4)}`];
+  if(s.quar)return['bad','격리된 운송 · 사용 보류'];
+  if(!p.serial)return['warn','일련번호(21)가 없습니다'];
+  if(se.scans.some(x=>x.serial===p.serial&&x.status==='ok'))return['dup','이미 스캔한 일련번호'];
+  if(se.mode==='serial'&&se.serials&&!se.serials.includes(p.serial))return['bad','출고 목록에 없는 일련번호 · 위조·혼입 의심'];
+  if(se.mode==='serial'&&!se.serialOk)return['warn','일련번호 목록이 원장 해시와 맞지 않아 검증 불가'];
+  return['ok',p.gtinValid?'정상':'정상 · GTIN 체크디지트 형식 경고(데모 데이터)'];
+}
+async function onScan(raw){
+  raw=String(raw||'').trim();if(!raw)return;
+  const p=GS1.parse(raw);
+  let s=active&&ships.find(x=>x.id===active);
+  if(!s||(p.ok&&p.gtin!==s.gtin)){const c=mine().filter(x=>p.ok&&x.gtin===p.gtin);s=c.find(x=>x.lot===p.lot&&x.st===3)||c.find(x=>x.st===3)||c[0]||s}
+  if(!s){toast(p.ok?'귀 기관 입고 예정에 없는 품목입니다':'바코드를 해석하지 못했습니다');return}
+  await startSession(s);const se=sessions[s.id];
+  const [status,msg]=judge(s,se,p);
+  se.scans.unshift({raw,serial:p.serial,lot:p.lot,exp:p.exp,status,msg,at:Date.now()});saveS();
+  if(status!=='ok')toast(SC[status][1]+' · '+msg);
+  location.hash==='#scan'?render():location.hash='scan';
+}
+function demoCode(s,se,kind){
+  const ex=(GS1.expOf(s)||'2701')+'30';const okSer=se.scans.filter(x=>x.status==='ok').map(x=>x.serial);
+  const nextSer=()=>{if(se.serials){const n=se.serials.find(x=>!okSer.includes(x));return n||se.serials[0]}let i=okSer.length+1;return s.lot+'-'+String(i).padStart(4,'0')};
+  if(kind==='ok')return GS1.build({gtin:s.gtin,exp:ex,lot:s.lot,serial:nextSer()});
+  if(kind==='lot')return GS1.build({gtin:s.gtin,exp:ex,lot:s.lot+'X',serial:'S'+Date.now().toString().slice(-8)});
+  if(kind==='dup')return GS1.build({gtin:s.gtin,exp:ex,lot:s.lot,serial:okSer[0]||nextSer()});
+  if(kind==='fake')return GS1.build({gtin:s.gtin,exp:ex,lot:s.lot,serial:'S999'+Date.now().toString().slice(-8)});
+}
+const inspectionOf=se=>se?{scanned:se.scans.length,ok:okCount(se),mode:se.mode,serialListVerified:!!se.serialOk,issues:se.scans.filter(x=>x.status!=='ok').slice(0,20).map(x=>({status:x.status,msg:x.msg,serial:x.serial||null}))}:null;
+
+/* ---------- 화면 ---------- */
+function timeline(){if(offline)return '<p class="sub">오프라인 중에는 원장 대조를 할 수 없습니다.</p>';if(!vship)return '<p class="sub">원장 기록을 원본과 대조하는 중…</p>';
+  const it=vship.items.slice().reverse();
+  return it.map((x,i)=>`<div class="tl"><div class="d"><i style="background:${!x.ok?'var(--bad)':/이탈|격리|판정|신고/.test(x.b.type)?'var(--warn)':i===0?'var(--acc)':'var(--ok)'}"></i>${i<it.length-1?'<b></b>':''}</div><div class="c"><div>${esc(x.b.type)} <span class="sub">· ${fmt.dt(x.b.ts)}</span></div><div class="sub">${esc(x.b.msp)} 제출 · 보증 ${esc((x.b.endorse||[]).join('+'))}</div><div class="mono" style="font-size:12px;color:${x.ok?'var(--dim)':'var(--bad)'}">${x.ok?(x.kind==='temp'?`온도 ${x.n}건 머클 일치`:x.signed?'EPCIS 원본 일치 · 기관 서명 확인':'EPCIS 원본 일치'):'불일치 · '+esc(x.why)} · ${fmt.sh(x.b.eventHash)}</div></div></div>`).join('')||'<p class="sub">기록이 없습니다.</p>'}
+function loggerCard(s){if(s.st<2)return '';const r=logRes[s.id];
+  return `<div class="card"><div class="row" style="justify-content:space-between;margin-bottom:8px"><span style="font-weight:700">온도 로거 기록 대조</span><span class="sub">로거 ${esc(s.device)}</span></div>
+  <p class="sub" style="margin:0 0 8px">USB로 연결한 로거의 기록(CSV)을 열면 15분 구간마다 원장의 머클 루트와 맞춰 봅니다. 웹에서는 파일을 열거나 데모 데이터를 불러옵니다.</p>
+  <div class="row"><button class="btn sm" id="lgDemo" ${offline?'disabled':''}>로거 데이터 읽기(데모)</button><label class="btn sm" style="display:inline-flex;align-items:center;flex-direction:row;cursor:pointer;color:var(--ink)">CSV 파일 열기<input type="file" id="lgFile" accept=".csv,text/csv" style="display:none"></label>${dl?'<button class="btn sm ghost" id="lgSave">CSV 저장</button>':''}</div>
+  <textarea id="lgText" style="margin-top:8px" aria-label="로거 기록 CSV" placeholder="time,epoch_ms,temp_c,device,signature">${esc(logText[s.id]||'')}</textarea>
+  <button class="btn pri" id="lgRun" style="width:100%;margin-top:8px" ${offline?'disabled':''}>원장과 대조</button>
+  ${r?`<div style="margin-top:10px">${r.length?r.map(x=>`<div class="row" style="justify-content:space-between;font-size:14px;padding:6px 0;border-bottom:1px solid var(--line2)"><span class="mono">${fmt.hm(x.from)}–${fmt.hm(x.to)}</span><span style="color:${x.status==='ok'?'var(--ok)':x.status==='mismatch'?'var(--bad)':'var(--warn)'}">${x.status==='ok'?'일치':x.status==='mismatch'?(x.sigOk?'불일치(값 변경)':'불일치(기기 서명 오류)'):x.status==='missing'?'로거에 없는 구간':'앵커 없음'}${x.block?` · #${x.block.toLocaleString()}`:''}</span></div>`).join(''):'<p class="sub">대조할 앵커 구간이 아직 없습니다.</p>'}<p class="sub" style="margin:8px 0 0">일치 ${r.filter(x=>x.status==='ok').length} · 불일치 ${r.filter(x=>x.status==='mismatch').length} · 누락 ${r.filter(x=>x.status==='missing').length}</p></div>`:''}</div>`}
+const V={
+ inbound(){const l=mine().filter(s=>s.st<4).sort((a,b)=>b.st-a.st);return `<div class="top"><div><div class="sub">${esc(me.org)}</div><h1>입고 예정 의약품</h1></div></div><div class="wrap">${l.length?l.map(card).join(''):'<p class="empty">예정된 입고가 없습니다.</p>'}</div>`},
+ scan(){const se=active&&sessions[active],s=se&&ships.find(x=>x.id===active);const arrived=mine().filter(x=>x.st===3);
+  const box=`<form id="scanF" class="scanbox"><label for="scanIn" class="sub">스캐너 입력 — 이 칸을 선택한 채 상자의 2D 바코드를 찍으세요</label><input id="scanIn" autocomplete="off" spellcheck="false" placeholder="]d20108801234...17...10...|21..." autofocus></form>`;
+  if(!s)return `<div class="top"><div><div class="sub">GS1 DataMatrix</div><h1>스캔 입고 검수</h1></div></div><div class="wrap">${box}<p class="sub">스캔하면 해당 운송이 자동으로 열립니다. 도착한 운송을 골라 시작할 수도 있습니다.</p>${arrived.length?arrived.map(x=>`<button class="ship" data-sess="${esc(x.id)}"><div class="row" style="justify-content:space-between"><span class="mono sub">${esc(x.id)}</span>${pill(x)}</div><div style="font-weight:700;margin-top:4px">${esc(x.drug)} · 로트 ${esc(x.lot)}</div><div class="sub">${esc(x.qty)}단위 · ${sessions[x.id]?'검수 '+okCount(sessions[x.id])+'건 진행':'검수 시작'}</div></button>`).join(''):'<p class="empty">도착한 운송이 없습니다.</p>'}</div>`;
+  const ok=okCount(se),bad=se.scans.filter(x=>x.status!=='ok').length;
+  return `<div class="top"><button class="icon" id="sessClose" aria-label="검수 목록으로"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M15 6l-6 6 6 6"/></svg></button><div><div class="mono sub">${esc(s.id)} · ${gt(s.grade)}</div><h1>${esc(s.drug)}</h1></div></div><div class="wrap">${box}
+  <div class="card"><div class="row" style="justify-content:space-between;align-items:flex-end"><div><div class="sub">정상 스캔 / 발송 수량</div><div class="count" style="color:${ok===s.qty?'var(--ok)':'var(--ink)'}">${ok}<span style="font-size:22px;color:var(--mut)"> / ${esc(s.qty)}</span></div></div><div class="sub" style="text-align:right">로트 ${esc(s.lot)} · 유효기간 ${esc(s.exp)}<br>${bad?`<span style="color:var(--warn)">확인 필요 ${bad}건</span>`:'확인 필요 없음'}</div></div>
+  <div class="sub" style="margin-top:10px">${se.mode==='serial'?(se.serialOk?`일련번호 단위 검수 · 출고 목록 ${se.serialCount}건, 원장 해시 일치`:'<span style="color:var(--bad)">일련번호 목록이 원장 해시와 다릅니다</span>'):se.mode==='lot'?'로트·수량 기준 검수 (이 운송은 출고 시 일련번호 목록이 기록되지 않음)':'오프라인: 캐시 기준 검수'}</div></div>
+  <div class="card"><div class="sub" style="margin-bottom:8px">스캐너가 없을 때 · 데모 스캔</div><div class="chips"><button type="button" data-demo="ok">정상 상자</button><button type="button" data-demo="lot">다른 로트</button><button type="button" data-demo="dup">중복 스캔</button><button type="button" data-demo="fake">미등록 일련번호</button></div></div>
+  <div class="card"><div style="font-weight:700;margin-bottom:8px">스캔 기록</div><div class="log">${se.scans.length?se.scans.map(x=>`<div class="it"><i style="background:${SC[x.status][0]}"></i><div style="min-width:0"><div><b style="color:${SC[x.status][0]};font-weight:500">${SC[x.status][1]}</b> · ${esc(x.msg)}</div><div class="mono sub" style="overflow-wrap:anywhere">${esc(x.serial||'—')} · ${fmt.tm(x.at)}</div></div></div>`).join(''):'<p class="sub">아직 스캔한 상자가 없습니다.</p>'}</div></div>
+  <div class="g2"><button class="btn pri" id="sessSign" ${s.st!==3||s.quar||s.quality==='requested'||!ok?'disabled':''}>검수 완료 · 수령 서명</button><button class="btn" id="sessReport">불일치·파손 신고</button></div>
+  <button class="btn ghost" id="sessReset">검수 기록 초기화</button></div>`},
+ detail(){const s=ships.find(x=>x.id===cur);if(!s||!inScope(me,s))return `<div class="top">${back}<h1>운송을 찾을 수 없습니다</h1></div>`;
+  const temp=num(s.temp),inR=temp>=s.min&&temp<=s.max,pos=p=>Math.max(0,Math.min(100,(p+2)/16*100)),ex=excs(s),exm=num(s.excMin),se=sessions[s.id];
+  if(reporting)return `<div class="top">${back}<div><div class="mono sub">${esc(s.id)}</div><h1>불일치·파손 신고</h1></div></div><form class="wrap" id="rf">
+   <label>유형<select name="kind"><option>수량 부족</option><option>수량 초과</option><option>파손</option><option>다른 로트 혼입</option><option>미등록 일련번호</option><option>온도 이상 의심</option></select></label>
+   <label>내용<input name="note" required placeholder="예: 상자 2개 모서리 파손, 내용물 확인 필요"></label>
+   <label>사진(선택) — 파일은 기관 PC에 남기고 원장에는 SHA-256 지문만 기록합니다<input type="file" name="photo" accept="image/*" style="padding:10px"></label>
+   ${se&&se.scans.some(x=>x.status!=='ok')?`<p class="sub" style="margin:0">스캔 검수의 확인 필요 ${se.scans.filter(x=>x.status!=='ok').length}건이 함께 첨부됩니다.</p>`:''}
+   <p id="err" style="color:var(--bad);font-size:14px;min-height:20px;margin:0"></p><button class="btn pri" ${offline?'disabled':''}>${offline?'오프라인 중에는 신고할 수 없습니다':'신고하고 원장에 기록'}</button></form>`;
+  if(signing){const insp=inspectionOf(se);const q=se?okCount(se):s.qty;
+   return `<div class="top">${back}<div><div class="mono sub">${esc(s.id)}</div><h1>수령 확인 서명</h1></div></div><form class="wrap" id="sf">
+   <div class="card"><div style="font-weight:700">${esc(s.drug)} · 로트 ${esc(s.lot)}</div><div class="sub">발송 ${esc(s.qty)}단위 · 운송 중 이탈 ${ex.length}회${exm?` (누적 ${exm}분)`:''}${s.quality==='pass'?' · 품질 판정: 사용 가능':''}</div>
+   <div class="sub" style="margin-top:6px">${insp?`스캔 검수: 정상 ${insp.ok} · 확인 필요 ${insp.scanned-insp.ok} · ${insp.mode==='serial'?'일련번호 단위':'로트 기준'}`:'스캔 검수 없이 서명합니다'}</div></div>
+   <label>실수령 수량<input name="qty" type="number" min="0" value="${esc(q)}" required></label>
+   <label>서명자 이름<input name="who" required value="${esc(me.name)}" autocomplete="name"></label>
+   <label class="chk"><input type="checkbox" required>포장·봉인 상태에 이상이 없습니다</label>
+   <label class="chk"><input type="checkbox" required>온도 기록과 원장 대조 결과를 확인했습니다</label>
+   <div class="card" style="padding:12px"><div class="sub">서명 인증서</div>${cert&&certDoc&&!certDoc.revoked?`<div class="mono" style="font-size:13px">${esc(cert.certId)}</div><div class="sub">이 브라우저에 꺼낼 수 없는 키로 보관 중 · ${esc(me.msp)}</div>`:`<div style="color:var(--warn)">이 PC에 등록된 기관 인증서가 없습니다.</div><button type="button" class="btn sm" id="regCert" style="margin-top:8px" ${offline?'disabled':''}>이 PC에 기관 인증서 등록</button>`}</div>
+   ${offline?'<div class="banner b-warn" style="margin:0">오프라인입니다. 서명은 대기열에 보관되고, 이 건은 연결 후 제출·확정될 때까지 <b>사용 보류</b>입니다.</div>':''}
+   <p id="err" style="color:var(--bad);font-size:14px;min-height:20px;margin:0"></p>
+   <button class="btn pri" ${cert&&certDoc&&!certDoc.revoked?'':'disabled'}>${offline?'서명하고 대기열에 보관':'인증서로 서명하고 원장에 기록'}</button></form>`}
+  const vb=offline?'<span style="color:var(--dim)">오프라인</span>':!vship?'<span style="color:var(--dim)">대조 중…</span>':vship.ok?'<span style="color:var(--acc)">원본 일치</span>':'<span style="color:var(--bad)">불일치</span>';
+  const qd=queued(s.id);
+  const blocked=qd?'제출 대기 중':s.quar?'격리 중에는 서명할 수 없습니다':s.quality==='requested'?'품질 판정 후 서명할 수 있습니다':s.st<3?'도착 후 수령 서명 가능':'';
+  return `<div class="top">${back}<div><div class="mono sub">${esc(s.id)} · ${gt(s.grade)}</div><h1>${esc(s.drug)}</h1></div></div><div class="wrap">
+  ${qd?'<div class="card" style="background:#1F1608;border-color:#5C3D0A"><div style="color:var(--warn);font-weight:700">사용 보류 · 오프라인 서명 제출 대기</div><div class="sub" style="color:#D9C49B">연결되면 체인코드가 최신 상태로 다시 판단합니다.</div></div>':''}
+  ${s.quar?'<div class="card" style="background:#2A1212;border-color:#5C2020"><div style="color:var(--bad);font-weight:700">운영센터 격리 · 사용 보류</div><div class="sub">품질 판정이 끝날 때까지 사용하지 마세요.</div></div>':''}
+  ${s.quality==='requested'?'<div class="card" style="background:#1F1608;border-color:#5C3D0A"><div style="color:var(--warn);font-weight:700">품질 판정 대기</div><div class="sub" style="color:#D9C49B">허용 이탈 시간을 넘어 운영센터 품질책임자의 판정을 기다리고 있습니다.</div></div>':''}
+  ${s.quality==='pass'?'<div class="card" style="border-color:#1F5C46"><div style="color:var(--ok);font-weight:700">품질 판정: 사용 가능</div></div>':''}
+  ${ex.length&&!s.quar&&s.quality==='none'?`<div class="card" style="background:#1F1608;border-color:#5C3D0A"><div style="color:var(--warn);font-weight:700">운송 중 온도 이탈 ${ex.length}회${s.excOpen?' · 진행 중':''}</div><div class="sub" style="color:#D9C49B">최고 ${Math.max(...ex.map(x=>num(x.peak)))}°C · 누적 ${exm}분 (허용 ${esc(s.mins)}분)</div></div>`:''}
+  <div class="card" style="text-align:center"><div class="sub">${s.st>=3?'도착 시점 화물칸 온도':'현재 화물칸 온도'}</div><div class="big" style="color:${inR?'var(--ok)':'var(--warn)'}">${temp.toFixed(1)}°</div><div class="sub">허용 ${esc(s.min)}–${esc(s.max)}°C · 로거 ${esc(s.device)}</div>
+   <div class="gauge"><div class="ok" style="left:${pos(s.min)}%;right:${100-pos(s.max)}%"></div><div class="m" style="left:calc(${pos(temp)}% - 2px);background:${inR?'var(--ok)':'var(--warn)'}"></div></div>${chart(s)}</div>
+  <div class="g2"><div class="card"><div class="sub">GTIN · 로트</div><div class="mono" style="font-size:14px">${esc(s.gtin)}<br>${esc(s.lot)} · ${esc(s.exp)}</div></div><div class="card"><div class="sub">스캔 검수</div><div class="mono" style="font-size:22px">${se?okCount(se):0}<span style="font-size:14px;color:var(--mut)"> / ${esc(s.qty)}</span></div></div></div>
+  ${s.st===3&&!s.quar?`<button class="btn" data-sess="${esc(s.id)}">스캔 검수 ${se?'계속':'시작'}</button>`:''}
+  ${loggerCard(s)}
+  <div class="card"><div class="row" style="justify-content:space-between;margin-bottom:10px"><span style="font-weight:700">원장 이력 · 원본 대조</span><span class="mono" style="font-size:12px">${vb}</span></div>${timeline()}</div>
+  ${s.st===4?`<div class="card"><div class="sub">${esc(s.signer)} 님이 수령 서명을 완료했습니다${s.recvQty!=null&&s.recvQty!==s.qty?` (실수령 ${esc(s.recvQty)}단위, 수량 불일치 신고)`:''}.</div>${dl?'<div class="row" style="margin-top:10px"><button class="btn sm" id="saveDoc">수령 확인서 저장</button><button class="btn sm ghost" id="saveLabel">입고 라벨(ZPL) 저장</button></div>':''}</div>`:`<button class="btn pri" id="sign" ${blocked?'disabled':''}>${blocked||'수령 확인 서명'}</button>`}
+  <button class="btn ghost" id="report">불일치·파손 신고</button></div>`},
+ verify(){return `<div class="top"><div><div class="sub">블록체인 원장 대조</div><h1>의약품 진위 확인</h1></div></div><form class="wrap" id="vf">
+  <label>낱개 포장을 스캔하거나 로트번호·운송번호를 입력<input name="code" id="vIn" placeholder="2D 바코드 스캔, 또는 V2311 / SHP-24120118" autocapitalize="characters" autocomplete="off" required></label>
+  <button class="btn pri" ${offline?'disabled':''}>원장과 대조하기</button><div class="sub">빠른 조회</div><div class="chips">${mine().slice(0,3).map(s=>`<button type="button" data-code="${esc(s.lot)}">${esc(s.lot)}</button>`).join('')}<button type="button" data-code="XX9999">XX9999</button></div>
+  ${vres||''}</form>`},
+ history(){const l=mine().filter(s=>s.st===4);return `<div class="top"><div><div class="sub">${esc(me.org)}</div><h1>수령 이력</h1></div></div><div class="wrap">${l.length?l.map(card).join(''):'<p class="empty">아직 수령한 의약품이 없습니다.</p>'}</div>`},
+ me(){const pend=queue.filter(q=>q.status==='pending'),rej=queue.filter(q=>q.status==='rejected');
+  return `<div class="top"><div><div class="sub">계정</div><h1>내 기관</h1></div></div><div class="wrap"><div class="card"><div style="font-weight:700">${esc(me.name)} · ${esc(me.title)}</div><div class="sub">${esc(me.org)} · 조직 ${esc(me.msp)}</div></div>
+  <div class="card"><div style="font-weight:700;margin-bottom:6px">기관 인증서 (이 PC)</div>${cert&&certDoc&&!certDoc.revoked?`<div class="mono" style="font-size:13px">${esc(cert.certId)}</div><div class="sub">등록 ${fmt.dt(certDoc.at)} · 개인키는 이 브라우저 밖으로 꺼낼 수 없습니다${cert.mem?' · 이 브라우저는 키 보관을 지원하지 않아 새로고침하면 사라집니다':''}</div><button class="btn sm ghost" id="revCert" style="margin-top:8px" ${offline?'disabled':''}>인증서 폐기</button>`:`<p class="sub" style="margin:0 0 8px">수령 서명은 이 PC에 등록된 인증서로만 할 수 있습니다. 실서비스에서는 운영사 Fabric CA가 발급하고 보안 토큰·Windows 인증서 저장소에 보관합니다.</p><button class="btn sm" id="regCert" ${offline?'disabled':''}>이 PC에 기관 인증서 등록</button>`}</div>
+  <div class="card"><div class="row" style="justify-content:space-between"><div><div style="font-weight:700">오프라인 모드 (데모)</div><div class="sub">${offline?'오프라인 · 마지막 동기화 '+fmt.tm(lastSync):'온라인 · 실시간 동기화'}</div></div><button class="btn sm ${offline?'pri':''}" id="offTog">${offline?'다시 연결':'연결 끊기'}</button></div>
+  ${pend.length||rej.length?`<div style="margin-top:10px">${pend.map(q=>`<div class="sub">제출 대기 · ${esc(q.shipId)} · 서명 ${fmt.tm(q.signedAt)}</div>`).join('')}${rej.map(q=>`<div style="color:var(--bad);font-size:13px">제출 거부 · ${esc(q.shipId)} · ${esc(q.reason)}</div>`).join('')}${rej.length?'<button class="btn sm ghost" id="clrRej" style="margin-top:6px">거부 기록 지우기</button>':''}</div>`:''}</div>
+  <div class="card"><div style="font-weight:700">스캐너 설정 안내</div><div class="sub" style="margin-top:6px">USB 키보드 입력 방식 스캐너는 ① 심볼 식별자(]d2) 앞붙임 ② 그룹 구분자(GS)를 '|'로 치환 ③ 끝에 Enter 를 설정하세요. 괄호 표기 (01)…(17)…도 읽을 수 있습니다.</div></div>
+  <button class="btn" id="logout">로그아웃</button></div>`}
+};
+function offBar(){$('#offbar').innerHTML=offline?`<div class="offbar">오프라인(데모) · 마지막 동기화 ${fmt.tm(lastSync)} · 제출 대기 ${queue.filter(q=>q.status==='pending').length}건</div>`:''}
+function render(){certDoc=cert?allCerts.find(c=>c.id===cert.certId)||null:null;const a=document.activeElement;const scanFocus=a&&a.id==='scanIn';
+  if(a&&a.closest('#view')&&/INPUT|SELECT|TEXTAREA/.test(a.tagName)&&!scanFocus)return;
+  if((signing&&document.querySelector('#sf'))||(reporting&&document.querySelector('#rf')))return;if(!me||!loaded)return;
+  const h=location.hash.slice(1)||'inbound';let v=h.startsWith('s-')?'detail':h;if(!V[v])v='inbound';cur=v==='detail'?h.slice(2):null;
+  document.querySelectorAll('.tabs a').forEach(x=>x.classList.toggle('on',x.dataset.v===(v==='detail'?'inbound':v)));
+  if(v==='detail'&&!offline&&vfor!==cur){vfor=cur;vship=null;verifyShipment(db,cur).then(r=>{if(vfor===cur){vship=r;render()}})}
+  offBar();$('#view').innerHTML=V[v]();
+  if(v==='scan'){const n=$('#scanIn');if(n&&(scanFocus||!a||a===document.body))n.focus()}}
+
+/* ---------- 진위 확인 ---------- */
+async function check(code){code=String(code).trim();const p=GS1.parse(code);let s=null,serMsg='';
+  if(p.ok)s=ships.find(x=>x.gtin===p.gtin&&(!p.lot||x.lot===p.lot));else{const c=code.toUpperCase();s=ships.find(x=>String(x.lot).toUpperCase()===c||x.id===c)}
+  if(s&&p.ok&&p.serial){try{const sd=await db.doc('serials/'+s.id).get();if(sd.exists){const d=sd.data();const evs=(await db.collection('epcis').where('ship','==',s.id).get()).docs.map(x=>x.data());const shp=evs.find(x=>x.type==='출고 등록');const h=await sha(canon(d.list));
+    if(!(shp&&shp.doc['medichain:serialListHash']===h))serMsg='<br><span style="color:var(--bad)">출고 일련번호 목록이 원장과 다릅니다</span>';else serMsg=d.list.includes(p.serial)?`<br>일련번호 ${esc(p.serial)} · 원장 출고 목록에 있음`:'NOSER'}else serMsg='<br>이 운송은 일련번호 목록 없이 출고되어 로트까지만 확인됩니다'}catch(_){}}
+  if(!s)vres=`<div class="card res" style="border-color:#5C2020"><div style="font-size:22px;font-weight:700;color:var(--bad)">원장에 없는 제품입니다</div><div class="sub" style="margin-top:6px">위조품이거나 잘못 입력했을 수 있습니다. 사용하지 말고 공급사와 관할 기관에 문의하세요.</div></div>`;
+  else if(serMsg==='NOSER')vres=`<div class="card res" style="border-color:#5C2020"><div style="font-size:22px;font-weight:700;color:var(--bad)">미등록 일련번호</div><div class="sub" style="margin-top:6px">${esc(s.drug)} · 로트 ${esc(s.lot)}는 원장에 있지만, 일련번호 ${esc(p.serial)}는 출고 목록에 없습니다. 위조·혼입이 의심되니 사용을 보류하고 신고하세요.</div></div>`;
+  else{const r=await verifyShipment(db,s.id);
+    vres=!r.ok?`<div class="card res" style="border-color:#5C2020"><div style="font-size:22px;font-weight:700;color:var(--bad)">원본이 원장과 다릅니다</div><div class="sub" style="margin-top:6px">${esc(s.drug)} · 로트 ${esc(s.lot)}: ${esc(r.items.filter(x=>!x.ok).map(x=>x.b.type+' '+x.why).join(', '))}. 사용을 보류하고 운영센터에 알리세요.</div></div>`
+    :`<div class="card res" style="border-color:#1F5C46"><div style="font-size:22px;font-weight:700;color:var(--ok)">정품이 확인되었습니다</div><div class="sub" style="margin-top:6px">${esc(s.drug)} · GTIN ${esc(s.gtin)} · 로트 ${esc(s.lot)} · 유효기간 ${esc(s.exp)}${serMsg}<br>원장 기록 ${r.items.length}건이 EPCIS 원본·온도 로그와 모두 일치${excs(s).length?' · 운송 중 온도 이탈 이력 있음':''}</div>${inScope(me,s)?`<a href="#s-${esc(s.id)}" style="display:inline-block;margin-top:10px;min-height:44px;line-height:44px">이력 자세히 보기</a>`:''}</div>`}
+  document.activeElement&&document.activeElement.blur();render()}
+
+/* ---------- 오프라인 대기열 ---------- */
+async function flushQueue(){const pend=queue.filter(q=>q.status==='pending');let ok=0,bad=0;
+  for(const q of pend){const fresh=await db.doc('shipments/'+q.shipId).get();const s=fresh.exists?fresh.data():null;
+    try{if(!s)throw Object.assign(new Error(),{userMsg:'운송을 찾을 수 없음'});if(!cert)throw Object.assign(new Error(),{userMsg:'인증서 없음'});
+      await A.receive(db,me,s,{qty:q.qty,name:q.name,inspection:q.inspection,signer:signerFor(cert),offlineAt:q.signedAt});q.status='done';ok++}
+    catch(e){q.status='rejected';q.reason=e.userMsg||'제출 실패';bad++}}
+  queue=queue.filter(q=>q.status!=='done');saveQ();if(pend.length)toast(`대기열 제출: 확정 ${ok}건${bad?` · 거부 ${bad}건(사용 보류 유지)`:''}`)}
+
+/* ---------- 이벤트 ---------- */
+const dlSave=async(filename,data)=>{if(!dl)return;try{await dl.save({filename,data});}catch(_){toast('저장이 취소되었습니다')}};
+document.addEventListener('click',async e=>{const t=e.target.closest('button');if(!t)return;
+  if(t.id==='logout'){MC.logout();return}
+  if(t.dataset.open){location.hash='s-'+t.dataset.open;return}
+  if(t.dataset.sess){const s=ships.find(x=>x.id===t.dataset.sess);await startSession(s);location.hash==='#scan'?render():location.hash='scan';return}
+  if(t.id==='sessClose'){active=null;render();return}
+  if(t.dataset.demo){const s=ships.find(x=>x.id===active);if(!s)return;const code=demoCode(s,sessions[active],t.dataset.demo);onScan(code);return}
+  if(t.id==='sessReset'){delete sessions[active];saveS();active=null;render();return}
+  if(t.id==='sessSign'){cur=active;signing=true;location.hash='s-'+active;setTimeout(()=>{signing=true;render()},0);return}
+  if(t.id==='sessReport'){cur=active;reporting=true;location.hash='s-'+active;setTimeout(()=>{reporting=true;render()},0);return}
+  if(t.id==='back'){if(signing||reporting){signing=false;reporting=false;render()}else location.hash='inbound';return}
+  if(t.id==='sign'){signing=true;render();scrollTo(0,0);return}
+  if(t.id==='report'){reporting=true;render();scrollTo(0,0);return}
+  if(t.dataset.code&&db){check(t.dataset.code);return}
+  if(t.id==='regCert'){t.disabled=true;try{const r=await registerCert(db,me,'수령처 앱');cert=await MC.loadCert(me);if(cert&&!r.persisted)cert.mem=true;toast('이 PC에 기관 인증서를 등록했습니다')}catch(x){t.disabled=false;toast(x.userMsg||'등록하지 못했습니다')}
+    const f=document.activeElement;if(f)f.blur();const keep=signing;signing=false;render();if(keep){signing=true;render()}return}
+  if(t.id==='revCert'){try{await revokeCert(db,me,cert.certId);cert=null;toast('인증서를 폐기했습니다. 이 인증서로는 더 이상 서명할 수 없습니다')}catch(_){toast('폐기하지 못했습니다')}render();return}
+  if(t.id==='offTog'){offline=!offline;if(offline){lastSync=Date.now();toast('연결을 끊었습니다(데모)')}else{ships=live;toast('다시 연결했습니다. 대기열을 제출합니다');await flushQueue()}render();return}
+  if(t.id==='clrRej'){queue=queue.filter(q=>q.status!=='rejected');saveQ();render();return}
+  if(t.id==='lgDemo'){const rows=await loggerRecords(db,cur);logText[cur]=loggerCSV(rows);logRes[cur]=null;render();toast(rows.length?`로거 기록 ${rows.length}건을 읽었습니다. 값을 고쳐서 대조해 볼 수도 있습니다`:'아직 기록이 없습니다');return}
+  if(t.id==='lgRun'){const ta=$('#lgText');logText[cur]=ta.value;const rows=parseLoggerCSV(ta.value);if(!rows.length){toast('대조할 기록이 없습니다');return}t.disabled=true;logRes[cur]=await loggerCompare(db,cur,rows);render();return}
+  if(t.id==='lgSave'){const ta=$('#lgText');dlSave(`${cur}-logger.csv`,ta.value||loggerCSV(await loggerRecords(db,cur)));return}
+  if(t.id==='saveDoc'||t.id==='saveLabel'){const s=ships.find(x=>x.id===cur);const b=(vship&&vship.items.find(x=>x.b.type==='수령 서명'))||null;
+    if(t.id==='saveLabel'){const code=GS1.build({gtin:s.gtin,exp:(GS1.expOf(s)||'0000')+'00',lot:s.lot,serial:s.id}).replace(/^\]d2/,'_1').replace('|','_1');dlSave(`${s.id}-label.zpl`,`^XA^CI28^FO40,30^A0N,34,34^FD${s.drug}^FS^FO40,75^A0N,26,26^FDLOT ${s.lot}  EXP ${s.exp}^FS^FO40,110^A0N,24,24^FD${s.id} / ${s.place}^FS^FO40,150^BXN,6,200,,,,_^FD${code}^FS^FO260,160^A0N,22,22^FD수령 ${s.signer||''}^FS^FO260,190^A0N,22,22^FD블록 #${b?b.b.no:''}^FS^XZ`);return}
+    const h=x=>esc(x);dlSave(`${s.id}-수령확인서.html`,`<!DOCTYPE html><html lang="ko"><head><meta charset="utf-8"><title>수령 확인서 ${h(s.id)}</title><style>body{font:14px/1.6 sans-serif;max-width:720px;margin:40px auto;color:#111}h1{font-size:22px}table{width:100%;border-collapse:collapse}td{border:1px solid #999;padding:6px 8px}td:first-child{width:30%;background:#f3f3f3}</style></head><body><h1>의약품 수령 확인서</h1><table>${[['운송번호',s.id],['의약품',s.drug],['GTIN / 로트 / 유효기간',s.gtin+' / '+s.lot+' / '+s.exp],['발송 / 실수령 수량',s.qty+' / '+s.recvQty],['제조사 → 수령기관',s.mfr+' → '+s.place],['운송사',s.carrier+' '+s.veh],['수령자',s.signer],['운송 중 온도 이탈',(s.exc||[]).length+'회, 누적 '+num(s.excMin)+'분'],['원장 블록',b?'#'+b.b.no+' · '+b.b.hash:'—'],['기관 서명',b&&b.signed?b.cert:'—'],['원본 대조',vship?(vship.ok?'모든 기록 일치':'불일치 있음'):'—']].map(([k,v])=>`<tr><td>${h(k)}</td><td>${h(v)}</td></tr>`).join('')}</table><p>이 확인서의 원장 블록 해시는 MediChain 규제기관 콘솔 또는 수령처 앱의 진위 확인에서 다시 검증할 수 있습니다.</p><p>출력 시각 ${h(new Date().toLocaleString('ko-KR'))}</p></body></html>`);return}
+});
+document.addEventListener('submit',async e=>{e.preventDefault();if(!db)return;const f=Object.fromEntries(new FormData(e.target));
+  if(e.target.id==='scanF'){const v=$('#scanIn').value;$('#scanIn').value='';onScan(v);return}
+  if(e.target.id==='vf'){check(f.code||'');return}
+  const btn=e.target.querySelector('button.pri');const err=m=>{$('#err').textContent=m;btn.disabled=false};
+  if(e.target.id==='rf'){const s=ships.find(x=>x.id===cur);btn.disabled=true;let ph=null;const file=e.target.querySelector('[name=photo]').files[0];
+    if(file){const buf=await file.arrayBuffer();const d=await crypto.subtle.digest('SHA-256',buf);ph='0x'+[...new Uint8Array(d)].map(x=>x.toString(16).padStart(2,'0')).join('')}
+    const se=sessions[s.id];const note=f.note.trim()+(se&&se.scans.some(x=>x.status!=='ok')?` [스캔 확인 필요 ${se.scans.filter(x=>x.status!=='ok').length}건: ${se.scans.filter(x=>x.status!=='ok').slice(0,5).map(x=>x.msg).join('; ')}]`:'');
+    try{await A.report(db,me,s,{kind:f.kind,note,photoHash:ph});reporting=false;vfor=null;document.activeElement&&document.activeElement.blur();toast('신고가 원장에 기록되었습니다'+(ph?' (사진 지문 포함)':''));render()}catch(x){err(x.userMsg||'기록하지 못했습니다')}return}
+  if(e.target.id==='sf'){const s=ships.find(x=>x.id===cur),qn=+f.qty,who=(f.who||'').trim();if(!who)return err('서명자 이름을 입력해 주세요.');btn.disabled=true;
+    const insp=inspectionOf(sessions[s.id]);
+    if(offline){queue.push({id:Date.now().toString(36),shipId:s.id,qty:qn,name:who,inspection:insp,signedAt:Date.now(),status:'pending'});saveQ();signing=false;document.activeElement&&document.activeElement.blur();toast('서명을 대기열에 보관했습니다 · 사용 보류');render();return}
+    try{await A.receive(db,me,s,{qty:qn,name:who,inspection:insp,signer:signerFor(cert)});signing=false;vfor=null;document.activeElement&&document.activeElement.blur();toast(qn!==s.qty?'서명 완료 · 수량 불일치가 함께 기록되었습니다':'인증서 서명이 원장에 기록되었습니다');render();scrollTo(0,0)}
+    catch(x){err(x.userMsg||(x.code==='invalid_argument'?'서명 권한이 없습니다.':'저장하지 못했습니다. 다시 시도해 주세요.'))}}});
+document.addEventListener('change',async e=>{if(e.target.id==='lgFile'){const file=e.target.files[0];if(!file)return;logText[cur]=await file.text();logRes[cur]=null;document.activeElement&&document.activeElement.blur();render();toast('로거 파일을 열었습니다')}});
+window.addEventListener('hashchange',()=>{if(!location.hash.startsWith('#s-')||location.hash.slice(3)!==cur){signing=false;reporting=false}if(location.hash!=='#verify')vres=null;render();scrollTo(0,0)});
+MC.login({roles:['receiver'],title:'수령처 앱',onUser:async u=>{me=u;queue=LS.get(qKey(),[]);sessions=LS.get(sKey(),{});
+  const to=setTimeout(()=>{if(!loaded)$('#view').innerHTML='<p class="notice">공유 원장에 아직 연결되지 않았습니다.</p>'},10000);
+  db=await claude.use('db');if(!db){clearTimeout(to);$('#view').innerHTML='<p class="notice">공유 원장을 사용할 수 없습니다. claude.ai에 로그인한 상태에서 열어 주세요.</p>';return}
+  claude.use('downloads').then(d=>{dl=d;render()});
+  cert=await loadCert(u);
+  db.collection('certs').where('account','==',u.id).onSnapshot(s=>{allCerts=s.docs.map(d=>d.data());render()},()=>{});
+  db.collection('shipments').onSnapshot(s=>{clearTimeout(to);live=s.docs.map(d=>d.data());
+    for(const x of live){if(inScope(me,x)&&prevSt[x.id]!=null&&prevSt[x.id]<3&&x.st===3)toast(`${x.drug} 도착 · 스캔 검수를 시작하세요`);prevSt[x.id]=x.st}
+    if(!offline){ships=live;const c=cur&&ships.find(x=>x.id===cur);if(c){const k=c.st+'|'+c.quar+'|'+c.quality+'|'+(c.exc||[]).length+'|'+(c.issues||0);if(kmap[c.id]!==k){kmap[c.id]=k;vfor=null}}}
+    loaded=true;render()},()=>toast('원장 연결이 끊겼습니다. 새로고침해 주세요'));
+}});
+}
+</script>
+</body>
+</html>
